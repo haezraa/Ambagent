@@ -1,0 +1,65 @@
+[2024-03-15T08:12:04.231Z] ERROR  node:internal/modules/cjs/loader:1078
+    throw err;
+    ^
+
+Error: Cannot find module './config/database'
+Require stack:
+- /app/src/app.js
+    at Function.Module._resolveFilename (node:internal/modules/cjs/loader:1075:15)
+    at Function.Module._load (node:internal/modules/cjs/loader:920:27)
+    at Module.require (node:internal/modules/cjs/loader:1141:19)
+    at require (node:internal/modules/cjs/helpers:110:18)
+    at Object.<anonymous> (/app/src/app.js:22:1)
+    at Module._compile (node:internal/modules/cjs/loader:1281:14)
+    at Object.Module._extensions..js (node:internal/modules/cjs/loader:1335:10)
+    at Module.load (node:internal/modules/cjs/loader:1136:32)
+    at Function.Module._load (node:internal/modules/cjs/loader:977:12)
+    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/cjs/loader:1193:10)
+
+---
+
+[2024-03-15T09:44:17.882Z] ERROR  Unhandled route error on POST /api/process
+TypeError: Cannot read properties of undefined (reading 'map')
+    at processData (/app/src/utils.js:42:15)
+    at /app/src/app.js:38:20
+    at Layer.handle [as handle_request] (/app/node_modules/express/lib/router/layer.js:95:5)
+    at next (/app/node_modules/express/lib/router/route.js:137:13)
+    at Route.dispatch (/app/node_modules/express/lib/router/route.js:112:3)
+    at Layer.handle [as handle_request] (/app/node_modules/express/lib/router/layer.js:95:5)
+    at /app/node_modules/express/lib/router/index.js:284:15
+    at Function.process_params (/app/node_modules/express/lib/router/index.js:346:12)
+    at next (/app/node_modules/express/lib/router/index.js:280:10)
+    at expressInit (/app/node_modules/express/lib/middleware/init.js:40:5)
+
+Request body: {}
+Response: HTTP 500 {"error":"Cannot read properties of undefined (reading 'map')"}
+
+---
+
+[2024-03-15T11:02:55.019Z] ERROR  Global error handler invoked
+TypeError: Cannot read properties of undefined (reading 'map')
+    at processData (/app/src/utils.js:42:15)
+    at /app/src/app.js:38:20
+Note: err.statusCodes resolved to undefined — defaulting to HTTP 500
+      Expected HTTP 400 (Bad Request) but returned HTTP 500
+
+Caller IP : 192.168.1.44
+User-Agent : Mozilla/5.0 (compatible; internal-test-runner/2.1)
+Endpoint   : POST /api/process
+
+---
+
+[2024-03-15T14:30:09.774Z] ERROR  Uncaught exception in /api/users/:id handler
+ReferenceError: db is not defined
+    at /app/src/app.js:52:22
+    at processTicksAndRejections (node:internal/process/task_queues:95:5)
+
+userId param : 99
+Response     : HTTP 500 {"error":"db is not defined"}
+Stack trace  :
+    at /app/src/app.js:52:22
+    at Layer.handle [as handle_request] (/app/node_modules/express/lib/router/layer.js:95:5)
+    at next (/app/node_modules/express/lib/router/route.js:144:13)
+    at Route.dispatch (/app/node_modules/express/lib/router/route.js:112:3)
+    at Layer.handle [as handle_request] (/app/node_modules/express/lib/router/layer.js:95:5)
+    at /app/node_modules/express/lib/router/index.js:284:15
