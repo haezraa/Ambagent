@@ -1,85 +1,109 @@
-/**
- * src/routes/chat.js
- * ------------------
- * Express router that exposes two endpoints:
- *
- *   POST /api/chat      — Accepts { sessionId, message }, streams SSE events
- *                         produced by the agent loop back to the client.
- *
- *   POST /api/approval  — Accepts { requestId, approved: boolean }.
- *                         Resolves a pending Promise that the agent loop is
- *                         awaiting, unblocking the risky-action flow.
- */
-
 import express from 'express';
 import path from 'path';
 import { runAgentLoop } from '../agent/agentLoop.js';
+import {
+  createSession,
+  getSession,
+  listSessions,
+  updateSessionTitle,
+  deleteSession,
+  saveMessage,
+  getHistory,
+} from '../db/queries.js';
 
 export const chatRouter = express.Router();
 
-// ── Approval store ──────────────────────────────────────────────────────────
-// Maps requestId → { resolve, reject } of a Promise created inside agentLoop.
-// When POST /api/approval arrives it finds and resolves the correct Promise.
+// ── Approval store ────────────────────────────────────────────────────────────
 const approvalStore = new Map();
+
+// ── Session routes ────────────────────────────────────────────────────────────
+
+/** GET /api/sessions — list all sessions */
+chatRouter.get('/sessions', async (_req, res) => {
+  try {
+    const sessions = await listSessions();
+    res.json(sessions);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** POST /api/sessions — create a new session */
+chatRouter.post('/sessions', async (req, res) => {
+  try {
+    const title = req.body?.title || 'New Chat';
+    const session = await createSession(title);
+    res.status(201).json(session);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** PATCH /api/sessions/:id — rename a session */
+chatRouter.patch('/sessions/:id', async (req, res) => {
+  try {
+    const { title } = req.body;
+    if (!title) return res.status(400).json({ error: 'title is required.' });
+    await updateSessionTitle(req.params.id, title);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** DELETE /api/sessions/:id — delete a session and its messages */
+chatRouter.delete('/sessions/:id', async (req, res) => {
+  try {
+    await deleteSession(req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** GET /api/sessions/:id/messages — fetch message history */
+chatRouter.get('/sessions/:id/messages', async (req, res) => {
+  try {
+    const history = await getHistory(req.params.id);
+    res.json(history);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Chat (SSE) ────────────────────────────────────────────────────────────────
 
 /**
  * POST /api/chat
+ * Body: { sessionId?: string, message: string }
  *
- * Body: { sessionId: string, message: string }
- *
- * Opens an SSE stream and runs the agent loop. Every event produced by the
- * loop is forwarded to the client in the format:
- *   event: <type>\ndata: <JSON>\n\n
+ * If sessionId is omitted a new session is created automatically.
+ * Streams SSE events; saves user message and final assistant answer to DB.
  */
 chatRouter.post('/chat', async (req, res) => {
-  const { sessionId, message } = req.body;
+  const { message } = req.body;
+  let { sessionId } = req.body;
 
-  // Validate required fields.
   if (!message || typeof message !== 'string' || message.trim() === '') {
     return res.status(400).json({ error: 'message is required and must be a non-empty string.' });
   }
 
-  // ── SSE Headers ──────────────────────────────────────────────────────────
+  // ── SSE headers ───────────────────────────────────────────────────────────
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
-  // Tell nginx / other reverse-proxies not to buffer this response.
   res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders(); // Send headers immediately so the browser opens the stream.
+  res.flushHeaders();
 
-  console.log(`[Chat] New request — session=${sessionId || 'anonymous'}, message="${message.slice(0, 80)}..."`);
-
-  // ── Helper: send one SSE event ───────────────────────────────────────────
-  /**
-   * @param {string} eventType  - One of: thinking, tool_call, tool_result,
-   *                              approval_required, token, done, error, iteration_limit
-   * @param {object} data       - Payload; will be JSON-stringified.
-   */
   const emit = (eventType, data) => {
-    // Guard: only write if the connection is still open.
     if (res.writableEnded) return;
     res.write(`event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
-  // ── Helper: request human approval ──────────────────────────────────────
-  /**
-   * Creates a Promise whose resolver is stored in approvalStore so that
-   * POST /api/approval can resolve it asynchronously.
-   *
-   * @param {string} requestId   - Unique ID for this approval request.
-   * @param {string} action      - Short action label shown in the UI.
-   * @param {string} description - Human-readable description of what will happen.
-   * @returns {Promise<{ approved: boolean }>}
-   */
   const waitForApproval = (requestId, action, description) => {
     return new Promise((resolve) => {
-      // Store the resolver so /api/approval can call it.
       approvalStore.set(requestId, { resolve });
-
-      // Emit the approval_required event to the frontend.
       emit('approval_required', { action, description, requestId });
-
-      // Safety timeout: auto-reject after 5 minutes to prevent hanging sessions.
       setTimeout(() => {
         if (approvalStore.has(requestId)) {
           console.warn(`[Approval] Timeout for requestId=${requestId}. Auto-rejecting.`);
@@ -90,37 +114,86 @@ chatRouter.post('/chat', async (req, res) => {
     });
   };
 
-  // ── Resolve project root ─────────────────────────────────────────────────
+  // ── Resolve / create session ──────────────────────────────────────────────
+  try {
+    if (!sessionId) {
+      const session = await createSession();
+      sessionId = session.id;
+      emit('session_created', { sessionId });
+    } else {
+      const existing = await getSession(sessionId);
+      if (!existing) {
+        const session = await createSession();
+        sessionId = session.id;
+        emit('session_created', { sessionId });
+      }
+    }
+  } catch (err) {
+    console.error('[Chat] DB error resolving session:', err);
+    // Continue without DB if it's not available.
+  }
+
+  // ── Persist user message ──────────────────────────────────────────────────
+  try {
+    await saveMessage(sessionId, 'user', message.trim());
+  } catch (err) {
+    console.warn('[Chat] Could not save user message to DB:', err.message);
+  }
+
+  // ── Load conversation history ─────────────────────────────────────────────
+  let history = [];
+  try {
+    history = await getHistory(sessionId);
+    // Remove the last user message we just saved — agentLoop adds it via `message`.
+    if (history.length > 0 && history[history.length - 1].role === 'user') {
+      history = history.slice(0, -1);
+    }
+  } catch (err) {
+    console.warn('[Chat] Could not load history from DB:', err.message);
+  }
+
+  // ── Project root ──────────────────────────────────────────────────────────
   const rawRoot = process.env.PROJECT_ROOT || './dummy-project';
-  // Resolve relative to the process working directory (backend root).
   const projectRoot = path.resolve(process.cwd(), rawRoot);
 
-  // ── Run the agent loop ───────────────────────────────────────────────────
+  // ── Run agent loop ────────────────────────────────────────────────────────
+  let finalAnswer = null;
+
+  const wrappedEmit = (eventType, data) => {
+    if (eventType === 'done') finalAnswer = data.fullContent;
+    emit(eventType, data);
+  };
+
   try {
     await runAgentLoop({
       message: message.trim(),
       projectRoot,
-      emit,
+      emit: wrappedEmit,
       waitForApproval,
+      history,
     });
   } catch (err) {
-    console.error('[Chat] Agent loop threw an unhandled error:', err);
-    emit('error', { message: err.message || 'An unexpected error occurred in the agent loop.' });
-  } finally {
-    // Always close the SSE stream when we're done.
-    if (!res.writableEnded) {
-      res.end();
+    console.error('[Chat] Agent loop error:', err);
+    emit('error', { message: err.message || 'An unexpected error occurred.' });
+  }
+
+  // ── Persist assistant answer ──────────────────────────────────────────────
+  if (finalAnswer && sessionId) {
+    try {
+      await saveMessage(sessionId, 'assistant', finalAnswer);
+    } catch (err) {
+      console.warn('[Chat] Could not save assistant message to DB:', err.message);
     }
   }
+
+  if (!res.writableEnded) res.end();
 });
+
+// ── Approval ──────────────────────────────────────────────────────────────────
 
 /**
  * POST /api/approval
- *
  * Body: { requestId: string, approved: boolean }
- *
- * Called by the frontend when the user clicks "Approve" or "Reject" on a
- * risky-action prompt. Resolves the matching Promise in approvalStore.
  */
 chatRouter.post('/approval', (req, res) => {
   const { requestId, approved } = req.body;
@@ -134,11 +207,9 @@ chatRouter.post('/approval', (req, res) => {
 
   const pending = approvalStore.get(requestId);
   if (!pending) {
-    // Could have already timed out or never existed.
-    return res.status(404).json({ error: `No pending approval found for requestId="${requestId}".` });
+    return res.status(404).json({ error: `No pending approval for requestId="${requestId}".` });
   }
 
-  // Resolve the awaiting Promise in the agent loop.
   pending.resolve({ approved });
   approvalStore.delete(requestId);
 

@@ -1,22 +1,24 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 
-// ── Constants ──────────────────────────────────────────────────────────────
-
 const MIN_ROWS = 1;
 const MAX_ROWS = 6;
-const LINE_HEIGHT_PX = 22; // Approximate line height for the textarea font
-const VERTICAL_PADDING_PX = 16; // Top + bottom padding (8px each)
+const LH = 22;
+const VP = 16;
 
-const PLACEHOLDER = 'Paste error message here... (Enter to send, Shift+Enter for newline)';
+// SVG icons
+const IconSend = () => (
+  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    <line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>
+  </svg>
+);
+const IconSpinner = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--coral)" strokeWidth="2.5" strokeLinecap="round" style={{ animation: 'spin 0.9s linear infinite' }}>
+    <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
+  </svg>
+);
 
-// ── Styles ─────────────────────────────────────────────────────────────────
-
-const styles = {
-  container: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '8px',
-  },
+const S = {
+  container: { display: 'flex', flexDirection: 'column', gap: '7px' },
   inputRow: {
     display: 'flex',
     alignItems: 'flex-end',
@@ -25,11 +27,11 @@ const styles = {
     border: '1px solid var(--border)',
     borderRadius: '12px',
     padding: '8px 8px 8px 14px',
-    transition: 'border-color 0.2s',
+    transition: 'border-color 0.2s, box-shadow 0.2s',
   },
   inputRowFocused: {
-    borderColor: 'var(--accent-blue)',
-    boxShadow: '0 0 0 3px rgba(88, 166, 255, 0.12)',
+    borderColor: 'var(--coral)',
+    boxShadow: '0 0 0 3px rgba(255,107,91,0.12)',
   },
   textarea: {
     flex: 1,
@@ -37,170 +39,95 @@ const styles = {
     border: 'none',
     outline: 'none',
     resize: 'none',
-    color: 'var(--text-primary)',
+    color: 'var(--cream)',
     fontFamily: 'inherit',
     fontSize: '14.5px',
-    lineHeight: `${LINE_HEIGHT_PX}px`,
+    lineHeight: `${LH}px`,
     padding: '4px 0',
-    minHeight: `${LINE_HEIGHT_PX * MIN_ROWS + VERTICAL_PADDING_PX / 2}px`,
-    maxHeight: `${LINE_HEIGHT_PX * MAX_ROWS + VERTICAL_PADDING_PX / 2}px`,
+    minHeight: `${LH * MIN_ROWS + VP / 2}px`,
+    maxHeight: `${LH * MAX_ROWS + VP / 2}px`,
     overflowY: 'auto',
-    caretColor: 'var(--accent-blue)',
+    caretColor: 'var(--coral)',
   },
-  sendButton: {
+  sendBtn: {
     flexShrink: 0,
     width: '38px',
     height: '38px',
     borderRadius: '8px',
     border: 'none',
-    background: 'var(--accent-blue)',
-    color: '#0d1117',
-    fontSize: '18px',
+    background: 'var(--coral)',
+    color: '#fff',
     cursor: 'pointer',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    transition: 'opacity 0.2s, background 0.2s, transform 0.1s',
+    transition: 'opacity 0.15s, background 0.15s, transform 0.1s',
     fontFamily: 'inherit',
   },
-  sendButtonDisabled: {
-    background: 'var(--border)',
-    cursor: 'not-allowed',
-    color: 'var(--text-muted)',
-  },
-  hintText: {
-    fontSize: '11px',
-    color: 'var(--text-muted)',
-    textAlign: 'right',
-    paddingRight: '2px',
-    userSelect: 'none',
-  },
+  sendBtnDisabled: { background: 'var(--border)', cursor: 'not-allowed', color: 'var(--cream-muted)' },
+  hint: { fontSize: '11px', color: 'var(--cream-muted)', textAlign: 'right', paddingRight: '2px', userSelect: 'none' },
 };
 
-// ── Component ──────────────────────────────────────────────────────────────
-
-/**
- * InputBox — Auto-resizing textarea with send button.
- *
- * @param {{
- *   onSend: (text: string) => void,
- *   isLoading: boolean
- * }} props
- */
 export default function InputBox({ onSend, isLoading }) {
   const [value, setValue] = useState('');
   const [focused, setFocused] = useState(false);
   const textareaRef = useRef(null);
 
-  /** Auto-resize the textarea based on content */
   const adjustHeight = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
-    // Reset height so scrollHeight reflects actual content
     el.style.height = 'auto';
-    const newHeight = Math.min(
-      el.scrollHeight,
-      LINE_HEIGHT_PX * MAX_ROWS + VERTICAL_PADDING_PX / 2
-    );
-    el.style.height = `${newHeight}px`;
+    el.style.height = `${Math.min(el.scrollHeight, LH * MAX_ROWS + VP / 2)}px`;
   }, []);
 
-  useEffect(() => {
-    adjustHeight();
-  }, [value, adjustHeight]);
+  useEffect(() => { adjustHeight(); }, [value, adjustHeight]);
 
-  /** Submit the current value */
   const handleSend = useCallback(() => {
     const trimmed = value.trim();
     if (!trimmed || isLoading) return;
     onSend(trimmed);
     setValue('');
-    // Reset height after clear
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-    }
+    if (textareaRef.current) textareaRef.current.style.height = 'auto';
   }, [value, isLoading, onSend]);
 
-  /** Keyboard handler: Enter = send, Shift+Enter = newline */
-  const handleKeyDown = useCallback(
-    (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        handleSend();
-      }
-    },
-    [handleSend]
-  );
-
-  const handleChange = (e) => {
-    setValue(e.target.value);
-  };
+  const handleKeyDown = useCallback((e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); }
+  }, [handleSend]);
 
   const canSend = value.trim().length > 0 && !isLoading;
 
-  const inputRowStyle = {
-    ...styles.inputRow,
-    ...(focused ? styles.inputRowFocused : {}),
-  };
-
-  const sendButtonStyle = {
-    ...styles.sendButton,
-    ...(canSend ? {} : styles.sendButtonDisabled),
-  };
-
   return (
-    <div style={styles.container}>
-      <div style={inputRowStyle}>
-        {/* ── Textarea ──────────────────────────────────────────────────── */}
+    <div style={S.container}>
+      <div style={{ ...S.inputRow, ...(focused ? S.inputRowFocused : {}) }}>
         <textarea
           ref={textareaRef}
-          style={styles.textarea}
+          style={S.textarea}
           value={value}
-          onChange={handleChange}
+          onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
-          placeholder={PLACEHOLDER}
+          placeholder="Ketik pesan atau tempel error... (Enter kirim · Shift+Enter baris baru)"
           disabled={isLoading}
           rows={MIN_ROWS}
           aria-label="Message input"
-          aria-multiline="true"
         />
-
-        {/* ── Send Button ───────────────────────────────────────────────── */}
         <button
-          style={sendButtonStyle}
+          style={{ ...S.sendBtn, ...(canSend ? {} : S.sendBtnDisabled) }}
           onClick={handleSend}
           disabled={!canSend}
-          title={isLoading ? 'Waiting for response…' : 'Send message (Enter)'}
-          onMouseEnter={(e) => {
-            if (canSend) e.currentTarget.style.opacity = '0.85';
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.opacity = '1';
-          }}
-          onMouseDown={(e) => {
-            if (canSend) e.currentTarget.style.transform = 'scale(0.94)';
-          }}
-          onMouseUp={(e) => {
-            e.currentTarget.style.transform = 'scale(1)';
-          }}
-          aria-label="Send message"
+          title={isLoading ? 'Menunggu respons…' : 'Kirim (Enter)'}
+          onMouseEnter={(e) => { if (canSend) e.currentTarget.style.opacity = '0.85'; }}
+          onMouseLeave={(e) => { e.currentTarget.style.opacity = '1'; }}
+          onMouseDown={(e) => { if (canSend) e.currentTarget.style.transform = 'scale(0.93)'; }}
+          onMouseUp={(e) => { e.currentTarget.style.transform = 'scale(1)'; }}
+          aria-label="Kirim pesan"
         >
-          {isLoading ? (
-            // Subtle spinner while loading
-            <span style={{ fontSize: '14px', animation: 'spin 1s linear infinite' }}>⏳</span>
-          ) : (
-            '✈️'
-          )}
+          {isLoading ? <IconSpinner /> : <IconSend />}
         </button>
       </div>
-
-      {/* ── Hint text ─────────────────────────────────────────────────────── */}
-      <div style={styles.hintText}>
-        {isLoading
-          ? '⏳ Agent is thinking…'
-          : 'Enter to send · Shift+Enter for newline'}
+      <div style={S.hint}>
+        {isLoading ? 'Agent sedang memproses…' : 'Enter kirim · Shift+Enter baris baru'}
       </div>
     </div>
   );

@@ -1,237 +1,141 @@
 import React, { useState, memo } from 'react';
 
-// ── Styles ─────────────────────────────────────────────────────────────────
-
-const styles = {
-  container: {
-    marginBottom: '8px',
-    width: '100%',
-    maxWidth: '82%',
-  },
-  toggleButton: {
+const S = {
+  container: { marginBottom: '8px', width: '100%', maxWidth: '82%' },
+  toggleBtn: {
     background: 'none',
     border: '1px solid var(--border)',
     borderRadius: '6px',
     padding: '4px 10px',
     fontSize: '12px',
-    color: 'var(--text-muted)',
+    color: 'var(--cream-muted)',
     cursor: 'pointer',
     display: 'flex',
     alignItems: 'center',
     gap: '5px',
-    transition: 'border-color 0.2s, color 0.2s',
+    transition: 'border-color 0.15s, color 0.15s',
     fontFamily: 'inherit',
     marginBottom: '6px',
   },
-  stepsContainer: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '4px',
-    padding: '6px 0',
-  },
-  stepCard: {
-    background: 'rgba(13, 17, 23, 0.6)',
+  steps: { display: 'flex', flexDirection: 'column', gap: '4px', paddingBottom: '4px' },
+  card: {
+    background: 'rgba(13,11,40,0.7)',
     border: '1px solid var(--border)',
     borderRadius: '8px',
     padding: '8px 12px',
     fontSize: '12.5px',
     lineHeight: 1.5,
   },
-  stepHeader: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '6px',
-    marginBottom: '2px',
-    fontWeight: 600,
-  },
-  // Thinking step
-  thinkingHeader: { color: '#8b949e' },
-  thinkingBody: { color: '#8b949e', fontStyle: 'italic' },
-  // Tool call step
-  toolCallHeader: { color: '#d2a8ff' },
-  toolCallName: {
-    background: 'rgba(130, 80, 255, 0.12)',
-    border: '1px solid rgba(130, 80, 255, 0.25)',
+  row: { display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '2px', fontWeight: 600 },
+  tag: {
+    background: 'rgba(255,107,91,0.12)',
+    border: '1px solid rgba(255,107,91,0.25)',
     borderRadius: '4px',
     padding: '0 5px',
-    fontFamily: 'monospace',
+    fontFamily: 'var(--font-mono)',
     fontSize: '11.5px',
+    color: 'var(--coral)',
   },
-  toolCallArgs: {
-    background: 'rgba(22, 27, 34, 0.8)',
+  pre: {
+    background: 'rgba(0,0,0,0.3)',
     border: '1px solid var(--border)',
     borderRadius: '6px',
     padding: '6px 8px',
     marginTop: '4px',
-    fontFamily: '"Fira Code", "Cascadia Code", Consolas, monospace',
+    fontFamily: 'var(--font-mono)',
     fontSize: '11px',
-    color: '#79c0ff',
+    color: 'var(--cream-muted)',
     overflowX: 'auto',
     whiteSpace: 'pre-wrap',
     wordBreak: 'break-all',
     maxHeight: '180px',
     overflowY: 'auto',
   },
-  // Tool result step
-  toolResultSuccess: { color: 'var(--accent-green)' },
-  toolResultError: { color: 'var(--accent-red)' },
-  toolResultBody: {
-    color: '#8b949e',
-    fontFamily: '"Fira Code", "Cascadia Code", Consolas, monospace',
-    fontSize: '11px',
-    marginTop: '4px',
-    wordBreak: 'break-all',
-    whiteSpace: 'pre-wrap',
+  badge: {
+    marginLeft: '4px',
+    background: 'rgba(244,237,224,0.08)',
+    borderRadius: '10px',
+    padding: '0 6px',
+    fontSize: '10px',
+    color: 'var(--cream-muted)',
   },
 };
 
-// ── Step renderers ─────────────────────────────────────────────────────────
-
-/**
- * Renders a `thinking` trace step.
- * @param {{ content: string }} step
- */
 function ThinkingStep({ step }) {
   return (
-    <div style={styles.stepCard}>
-      <div style={{ ...styles.stepHeader, ...styles.thinkingHeader }}>
-        <span>💭</span>
-        <span>Thinking</span>
+    <div style={S.card}>
+      <div style={{ ...S.row, color: 'var(--cream-muted)' }}>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+        <span>Berpikir</span>
       </div>
-      <div style={styles.thinkingBody}>{step.content}</div>
+      <div style={{ color: 'var(--cream-muted)', fontStyle: 'italic' }}>{step.content}</div>
     </div>
   );
 }
 
-/**
- * Renders a `tool_call` trace step.
- * @param {{ tool: string, args: object }} step
- */
 function ToolCallStep({ step }) {
-  const argsStr = step.args
-    ? JSON.stringify(step.args, null, 2)
-    : '{}';
-
   return (
-    <div style={styles.stepCard}>
-      <div style={{ ...styles.stepHeader, ...styles.toolCallHeader }}>
-        <span>🔧</span>
-        <span>Tool Call:</span>
-        <span style={styles.toolCallName}>{step.tool}</span>
+    <div style={S.card}>
+      <div style={{ ...S.row, color: 'var(--cream)' }}>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--coral)" strokeWidth="2" strokeLinecap="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+        <span>Tool:</span>
+        <span style={S.tag}>{step.tool}</span>
       </div>
-      <pre style={styles.toolCallArgs}>{argsStr}</pre>
+      <pre style={S.pre}>{JSON.stringify(step.args, null, 2)}</pre>
     </div>
   );
 }
 
-/**
- * Renders a `tool_result` trace step.
- * Truncates the result text to 200 characters.
- * @param {{ tool: string, result: any, error?: string }} step
- */
 function ToolResultStep({ step }) {
   const hasError = Boolean(step.error);
-  const headerStyle = hasError ? styles.toolResultError : styles.toolResultSuccess;
-  const icon = hasError ? '❌' : '✅';
-  const label = hasError ? 'Error' : 'Result';
+  let str = '';
+  if (hasError) str = String(step.error);
+  else if (step.result == null) str = '(empty)';
+  else if (typeof step.result === 'string') str = step.result;
+  else { try { str = JSON.stringify(step.result, null, 2); } catch { str = String(step.result); } }
 
-  // Stringify the result / error for display
-  let resultStr = '';
-  if (hasError) {
-    resultStr = String(step.error);
-  } else if (step.result === null || step.result === undefined) {
-    resultStr = '(empty)';
-  } else if (typeof step.result === 'string') {
-    resultStr = step.result;
-  } else {
-    try {
-      resultStr = JSON.stringify(step.result, null, 2);
-    } catch {
-      resultStr = String(step.result);
-    }
-  }
-
-  // Truncate to 200 chars
-  const truncated = resultStr.length > 200 ? resultStr.slice(0, 200) + '…' : resultStr;
+  const truncated = str.length > 300 ? str.slice(0, 300) + '…' : str;
 
   return (
-    <div style={styles.stepCard}>
-      <div style={{ ...styles.stepHeader, ...headerStyle }}>
-        <span>{icon}</span>
-        <span>{label}:</span>
-        <span style={{ ...styles.toolCallName, ...headerStyle }}>{step.tool}</span>
+    <div style={S.card}>
+      <div style={{ ...S.row, color: hasError ? 'var(--coral)' : '#3fb950' }}>
+        {hasError
+          ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+          : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><polyline points="20 6 9 17 4 12"/></svg>
+        }
+        <span>{hasError ? 'Error' : 'Hasil'}:</span>
+        <span style={{ ...S.tag, color: hasError ? 'var(--coral)' : '#3fb950', borderColor: hasError ? 'rgba(255,107,91,0.25)' : 'rgba(63,185,80,0.25)', background: hasError ? 'rgba(255,107,91,0.1)' : 'rgba(63,185,80,0.1)' }}>{step.tool}</span>
       </div>
-      <div style={styles.toolResultBody}>{truncated}</div>
+      <div style={{ ...S.pre, color: hasError ? 'var(--coral)' : 'var(--cream-muted)' }}>{truncated}</div>
     </div>
   );
 }
 
-// ── Main Component ─────────────────────────────────────────────────────────
-
-/**
- * ToolCallTrace — Collapsible section showing the agent's reasoning steps.
- *
- * @param {{ steps: Array<{
- *   type: 'thinking'|'tool_call'|'tool_result',
- *   [key: string]: any
- * }> }} props
- */
 function ToolCallTrace({ steps }) {
   const [expanded, setExpanded] = useState(false);
-
   if (!steps || steps.length === 0) return null;
 
   return (
-    <div style={styles.container}>
-      {/* Toggle button */}
+    <div style={S.container}>
       <button
-        style={styles.toggleButton}
+        style={S.toggleBtn}
         onClick={() => setExpanded((v) => !v)}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.borderColor = 'var(--accent-blue)';
-          e.currentTarget.style.color = 'var(--accent-blue)';
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.borderColor = 'var(--border)';
-          e.currentTarget.style.color = 'var(--text-muted)';
-        }}
-        title={expanded ? 'Hide agent reasoning steps' : 'Show agent reasoning steps'}
+        onMouseEnter={(e) => { e.currentTarget.style.borderColor = 'var(--coral)'; e.currentTarget.style.color = 'var(--cream)'; }}
+        onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'var(--border)'; e.currentTarget.style.color = 'var(--cream-muted)'; }}
       >
-        <span>🔍</span>
-        <span>{expanded ? 'Hide agent steps' : 'Show agent steps'}</span>
-        <span style={{ marginLeft: '2px' }}>{expanded ? '▲' : '▼'}</span>
-        <span
-          style={{
-            marginLeft: '4px',
-            background: 'var(--bg-input)',
-            borderRadius: '10px',
-            padding: '0 6px',
-            fontSize: '10px',
-          }}
-        >
-          {steps.length}
-        </span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <span>{expanded ? 'Sembunyikan' : 'Lihat'} langkah agent</span>
+        <span>{expanded ? '▲' : '▼'}</span>
+        <span style={S.badge}>{steps.length}</span>
       </button>
-
-      {/* Steps list */}
       {expanded && (
-        <div style={styles.stepsContainer}>
-          {steps.map((step, idx) => {
+        <div style={S.steps}>
+          {steps.map((step, i) => {
             switch (step.type) {
-              case 'thinking':
-                return <ThinkingStep key={idx} step={step} />;
-              case 'tool_call':
-                return <ToolCallStep key={idx} step={step} />;
-              case 'tool_result':
-                return <ToolResultStep key={idx} step={step} />;
-              default:
-                return (
-                  <div key={idx} style={styles.stepCard}>
-                    <span style={{ color: 'var(--text-muted)' }}>
-                      Unknown step type: {step.type}
-                    </span>
-                  </div>
-                );
+              case 'thinking':    return <ThinkingStep key={i} step={step} />;
+              case 'tool_call':   return <ToolCallStep key={i} step={step} />;
+              case 'tool_result': return <ToolResultStep key={i} step={step} />;
+              default: return <div key={i} style={{ ...S.card, color: 'var(--cream-muted)' }}>Unknown step: {step.type}</div>;
             }
           })}
         </div>

@@ -1,4 +1,4 @@
-/* Global reset and base styles for dark theme */
+/* ── Ambagent Design System ──────────────────────────────────────────────── */
 *, *::before, *::after {
   box-sizing: border-box;
   margin: 0;
@@ -6,18 +6,29 @@
 }
 
 :root {
-  --bg-primary:   #0d1117;
-  --bg-card:      #161b22;
-  --bg-input:     #21262d;
-  --border:       #30363d;
-  --text-primary: #e6edf3;
-  --text-muted:   #8b949e;
-  --accent-blue:  #58a6ff;
-  --accent-green: #3fb950;
-  --accent-red:   #f85149;
-  --accent-amber: #d29922;
-  --font-stack:   -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen,
-                  Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+  /* Brand palette */
+  --navy:        #14123d;
+  --navy-light:  #1e1b52;   /* slightly lighter for hover/card */
+  --navy-dark:   #0d0b28;   /* darker for depth */
+  --cream:       #f4ede0;
+  --cream-muted: #c8bfb0;   /* subdued cream for muted text */
+  --coral:       #ff6b5b;
+  --coral-dark:  #e05548;   /* pressed state */
+
+  /* Semantic aliases */
+  --bg-primary:   var(--navy);
+  --bg-sidebar:   var(--navy-dark);
+  --bg-card:      var(--navy-light);
+  --bg-input:     #221f4a;
+  --border:       rgba(244, 237, 224, 0.12);
+  --text-primary: var(--cream);
+  --text-muted:   var(--cream-muted);
+  --accent:       var(--coral);
+  --accent-dark:  var(--coral-dark);
+
+  --font-stack: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+                Oxygen, Ubuntu, 'Helvetica Neue', sans-serif;
+  --font-mono:  'Fira Code', 'Cascadia Code', Consolas, monospace;
 }
 
 html, body, #root {
@@ -34,48 +45,53 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Scrollbar styling */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: var(--bg-primary);
-}
-::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 3px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--text-muted);
-}
+/* ── Scrollbar ──────────────────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--cream-muted); }
 
-/* Blinking cursor animation */
+/* ── Animations ─────────────────────────────────────────────────────────── */
 @keyframes blink {
   0%, 100% { opacity: 1; }
   50%       { opacity: 0; }
 }
+@keyframes bounce {
+  0%, 80%, 100% { transform: translateY(0); }
+  40%           { transform: translateY(-5px); }
+}
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+@keyframes backdropFadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes cardSlideIn {
+  from { opacity: 0; transform: translateY(-14px) scale(0.97); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
 
+/* ── Utility classes ────────────────────────────────────────────────────── */
 .blinking-cursor {
   display: inline-block;
   animation: blink 1s step-start infinite;
-  color: var(--accent-blue);
+  color: var(--coral);
   font-weight: bold;
   margin-left: 1px;
 }
 
-/* Typing indicator dots */
-@keyframes bounce {
-  0%, 80%, 100% { transform: translateY(0); }
-  40%           { transform: translateY(-6px); }
-}
-
 .typing-dot {
   display: inline-block;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--text-muted);
+  background: var(--cream-muted);
   margin: 0 2px;
   animation: bounce 1.4s ease-in-out infinite;
 }
@@ -83,28 +99,18 @@ body {
 .typing-dot:nth-child(2) { animation-delay: 0.2s; }
 .typing-dot:nth-child(3) { animation-delay: 0.4s; }
 
-/* Smooth fade-in for new messages */
-@keyframes fadeInUp {
-  from { opacity: 0; transform: translateY(8px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
+.message-appear { animation: fadeInUp 0.22s ease-out; }
 
-.message-appear {
-  animation: fadeInUp 0.25s ease-out;
-}
-
-/* Markdown content styles */
+/* ── Markdown body ──────────────────────────────────────────────────────── */
 .markdown-body h1, .markdown-body h2, .markdown-body h3,
 .markdown-body h4, .markdown-body h5, .markdown-body h6 {
   margin: 0.8em 0 0.4em;
   font-weight: 600;
   line-height: 1.4;
+  color: var(--cream);
 }
-.markdown-body p { margin: 0.5em 0; }
-.markdown-body ul, .markdown-body ol {
-  margin: 0.5em 0;
-  padding-left: 1.5em;
-}
+.markdown-body p  { margin: 0.5em 0; }
+.markdown-body ul, .markdown-body ol { margin: 0.5em 0; padding-left: 1.5em; }
 .markdown-body li { margin: 0.2em 0; }
 .markdown-body blockquote {
   border-left: 3px solid var(--border);
@@ -113,12 +119,12 @@ body {
   margin: 0.5em 0;
 }
 .markdown-body code:not(pre code) {
-  background: rgba(110, 118, 129, 0.2);
+  background: rgba(244, 237, 224, 0.08);
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 1px 5px;
   font-size: 0.88em;
-  font-family: 'Fira Code', 'Cascadia Code', Consolas, monospace;
+  font-family: var(--font-mono);
 }
 .markdown-body pre {
   margin: 0.7em 0;
@@ -136,17 +142,21 @@ body {
   border: 1px solid var(--border);
   padding: 6px 12px;
 }
-.markdown-body th {
-  background: var(--bg-input);
-  font-weight: 600;
-}
-.markdown-body a {
-  color: var(--accent-blue);
-  text-decoration: none;
-}
+.markdown-body th { background: var(--bg-input); font-weight: 600; }
+.markdown-body a  { color: var(--coral); text-decoration: none; }
 .markdown-body a:hover { text-decoration: underline; }
-.markdown-body hr {
-  border: none;
-  border-top: 1px solid var(--border);
-  margin: 1em 0;
+.markdown-body hr { border: none; border-top: 1px solid var(--border); margin: 1em 0; }
+
+/* ── Diff viewer ────────────────────────────────────────────────────────── */
+.diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
 }
+.diff-table td { padding: 1px 8px; white-space: pre-wrap; word-break: break-all; }
+.diff-line-added   { background: rgba(63, 185, 80, 0.15); color: #3fb950; }
+.diff-line-removed { background: rgba(255, 107, 91, 0.15); color: var(--coral); }
+.diff-line-context { color: var(--cream-muted); }
+.diff-gutter { width: 32px; text-align: right; color: var(--cream-muted); opacity: 0.5; user-select: none; padding-right: 10px; }
