@@ -20,14 +20,22 @@ function parseSseChunk(buffer) {
   return results;
 }
 
-/**
- * @param {{ sessionId: string|null, onSessionCreated: (id:string)=>void }} opts
- */
 export function useChat({ sessionId, onSessionCreated }) {
-  const [messages, setMessages] = useState([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const [messages, setMessages]           = useState([]);
+  const [isLoading, setIsLoading]         = useState(false);
   const [pendingApproval, setPendingApproval] = useState(null);
+
+  // Ref tracks the current streaming assistant message ID
   const streamingMsgId = useRef(null);
+
+  // Ref tracks whether a stream is currently active — avoids stale-closure
+  // issues with isLoading inside sendMessage's dependency array.
+  const isLoadingRef = useRef(false);
+
+  const setLoading = (v) => {
+    isLoadingRef.current = v;
+    setIsLoading(v);
+  };
 
   const updateMessage = useCallback((id, updater) => {
     setMessages((prev) => prev.map((msg) => (msg.id === id ? updater(msg) : msg)));
@@ -55,7 +63,8 @@ export function useChat({ sessionId, onSessionCreated }) {
 
   const sendMessage = useCallback(async (text) => {
     const trimmed = text.trim();
-    if (!trimmed || isLoading) return;
+    // Use ref instead of state to avoid stale closure blocking second sends
+    if (!trimmed || isLoadingRef.current) return;
 
     const userId = crypto.randomUUID();
     setMessages((prev) => [
@@ -69,7 +78,10 @@ export function useChat({ sessionId, onSessionCreated }) {
       ...prev,
       { id: assistantId, role: 'assistant', content: '', status: 'streaming', toolTrace: [] },
     ]);
-    setIsLoading(true);
+    setLoading(true);
+
+    // Always clear any stale approval state before starting a new stream
+    setPendingApproval(null);
 
     try {
       const res = await fetch('/api/chat', {
@@ -78,9 +90,7 @@ export function useChat({ sessionId, onSessionCreated }) {
         body: JSON.stringify({ sessionId, message: trimmed }),
       });
 
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -102,52 +112,84 @@ export function useChat({ sessionId, onSessionCreated }) {
             case 'session_created':
               if (onSessionCreated) onSessionCreated(data.sessionId);
               break;
+
             case 'thinking':
               updateMessage(msgId, (msg) => ({
                 ...msg,
                 toolTrace: [...msg.toolTrace, { type: 'thinking', content: data.content }],
               }));
               break;
+
             case 'tool_call':
               updateMessage(msgId, (msg) => ({
                 ...msg,
                 toolTrace: [...msg.toolTrace, { type: 'tool_call', tool: data.tool, args: data.args }],
               }));
               break;
+
             case 'tool_result':
               updateMessage(msgId, (msg) => ({
                 ...msg,
-                toolTrace: [...msg.toolTrace, { type: 'tool_result', tool: data.tool, result: data.result, error: data.error }],
+                toolTrace: [...msg.toolTrace, {
+                  type: 'tool_result', tool: data.tool,
+                  result: data.result, error: data.error,
+                }],
               }));
               break;
+
             case 'approval_required':
-              setPendingApproval({ requestId: data.requestId, action: data.action, description: data.description });
+              // Always fully replace pendingApproval — never accumulate stale ones
+              setPendingApproval({
+                requestId  : data.requestId,
+                action     : data.action,
+                description: data.description,
+              });
               break;
+
             case 'token':
-              updateMessage(msgId, (msg) => ({ ...msg, content: msg.content + (data.content ?? '') }));
+              updateMessage(msgId, (msg) => ({
+                ...msg,
+                content: msg.content + (data.content ?? ''),
+              }));
               break;
+
             case 'done':
-              updateMessage(msgId, (msg) => ({ ...msg, content: data.fullContent ?? msg.content, status: 'complete' }));
-              setIsLoading(false);
+              updateMessage(msgId, (msg) => ({
+                ...msg,
+                content: data.fullContent ?? msg.content,
+                status : 'complete',
+              }));
+              setPendingApproval(null); // ensure cleared on completion
+              setLoading(false);
               break;
+
             case 'error':
-              updateMessage(msgId, (msg) => ({ ...msg, content: data.message ?? 'Unknown error.', status: 'error' }));
-              setIsLoading(false);
+              updateMessage(msgId, (msg) => ({
+                ...msg,
+                content: data.message ?? 'Unknown error.',
+                status : 'error',
+              }));
+              setPendingApproval(null);
+              setLoading(false);
               break;
+
             case 'iteration_limit':
               updateMessage(msgId, (msg) => ({
                 ...msg,
                 content: `⚠️ Batas iterasi tercapai (${data.iterations}x).\n\n${data.summary ?? ''}`,
-                status: 'complete',
+                status : 'complete',
               }));
-              setIsLoading(false);
+              setPendingApproval(null);
+              setLoading(false);
               break;
+
             default:
               break;
           }
         }
       }
 
+      // Stream closed without explicit done event
       setMessages((prev) =>
         prev.map((msg) =>
           msg.id === streamingMsgId.current && msg.status === 'streaming'
@@ -155,30 +197,48 @@ export function useChat({ sessionId, onSessionCreated }) {
             : msg
         )
       );
-      setIsLoading(false);
+      setPendingApproval(null);
+      setLoading(false);
+
     } catch (err) {
       console.error('[useChat] stream error:', err);
-      updateMessage(streamingMsgId.current, (msg) => ({
-        ...msg,
-        content: `Koneksi error: ${err.message}`,
-        status: 'error',
-      }));
-      setIsLoading(false);
+      if (streamingMsgId.current) {
+        updateMessage(streamingMsgId.current, (msg) => ({
+          ...msg,
+          content: `Koneksi error: ${err.message}`,
+          status : 'error',
+        }));
+      }
+      setPendingApproval(null);
+      setLoading(false);
     }
-  }, [isLoading, sessionId, onSessionCreated, updateMessage]);
+  // sessionId and onSessionCreated are the only external deps that matter;
+  // isLoading is intentionally read via ref to avoid stale closures.
+  }, [sessionId, onSessionCreated, updateMessage]);
 
   const approveAction = useCallback(async (requestId, approved) => {
+    // Clear modal immediately so UI is responsive
     setPendingApproval(null);
+
     try {
-      await fetch('/api/approval', {
+      const res = await fetch('/api/approval', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ requestId, approved }),
       });
+      if (!res.ok) {
+        console.error('[useChat] approval POST failed:', res.status);
+      }
     } catch (err) {
       console.error('[useChat] approval error:', err);
     }
+    // NOTE: do NOT setLoading(false) here — the SSE stream is still running
+    // and will send more events (tool_result, then possibly another approval_required).
+    // The stream's own done/error/iteration_limit events manage isLoading.
   }, []);
 
-  return { messages, isLoading, pendingApproval, sendMessage, approveAction, loadHistory, setMessages };
+  return {
+    messages, isLoading, pendingApproval,
+    sendMessage, approveAction, loadHistory, setMessages,
+  };
 }

@@ -7,7 +7,7 @@ import {
   listSessions,
   updateSessionTitle,
   deleteSession,
-  saveMessage,
+  saveRawMessage,
   getHistory,
 } from '../db/queries.js';
 
@@ -95,22 +95,51 @@ chatRouter.post('/chat', async (req, res) => {
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
 
+  // Track all requestIds created for this SSE connection so we can clean up
+  // if the client disconnects before approving/rejecting.
+  const ownedRequestIds = new Set();
+
   const emit = (eventType, data) => {
     if (res.writableEnded) return;
     res.write(`event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
+  // Clean up any pending approvals owned by this connection when it closes.
+  res.on('close', () => {
+    for (const id of ownedRequestIds) {
+      if (approvalStore.has(id)) {
+        console.warn(`[Approval] Client disconnected — auto-rejecting requestId=${id}`);
+        approvalStore.get(id).resolve({ approved: false });
+        approvalStore.delete(id);
+      }
+    }
+    ownedRequestIds.clear();
+  });
+
   const waitForApproval = (requestId, action, description) => {
     return new Promise((resolve) => {
+      ownedRequestIds.add(requestId);
       approvalStore.set(requestId, { resolve });
       emit('approval_required', { action, description, requestId });
-      setTimeout(() => {
+
+      // Safety timeout: auto-reject after 5 minutes to prevent hanging sessions.
+      const timer = setTimeout(() => {
         if (approvalStore.has(requestId)) {
           console.warn(`[Approval] Timeout for requestId=${requestId}. Auto-rejecting.`);
           approvalStore.get(requestId).resolve({ approved: false });
           approvalStore.delete(requestId);
+          ownedRequestIds.delete(requestId);
         }
       }, 5 * 60 * 1000);
+
+      // Wrap resolve so the timer and ownedRequestIds are always cleaned up.
+      approvalStore.set(requestId, {
+        resolve: (result) => {
+          clearTimeout(timer);
+          ownedRequestIds.delete(requestId);
+          resolve(result);
+        },
+      });
     });
   };
 
@@ -133,9 +162,9 @@ chatRouter.post('/chat', async (req, res) => {
     // Continue without DB if it's not available.
   }
 
-  // ── Persist user message ──────────────────────────────────────────────────
+  // ── Persist user message (raw format) ────────────────────────────────────
   try {
-    await saveMessage(sessionId, 'user', message.trim());
+    await saveRawMessage(sessionId, { role: 'user', content: message.trim() });
   } catch (err) {
     console.warn('[Chat] Could not save user message to DB:', err.message);
   }
@@ -157,33 +186,18 @@ chatRouter.post('/chat', async (req, res) => {
   const projectRoot = path.resolve(process.cwd(), rawRoot);
 
   // ── Run agent loop ────────────────────────────────────────────────────────
-  let finalAnswer = null;
-
-  const wrappedEmit = (eventType, data) => {
-    if (eventType === 'done') finalAnswer = data.fullContent;
-    emit(eventType, data);
-  };
-
   try {
     await runAgentLoop({
       message: message.trim(),
       projectRoot,
-      emit: wrappedEmit,
+      emit,
       waitForApproval,
       history,
+      sessionId, // agent loop persists all intermediate messages itself
     });
   } catch (err) {
     console.error('[Chat] Agent loop error:', err);
     emit('error', { message: err.message || 'An unexpected error occurred.' });
-  }
-
-  // ── Persist assistant answer ──────────────────────────────────────────────
-  if (finalAnswer && sessionId) {
-    try {
-      await saveMessage(sessionId, 'assistant', finalAnswer);
-    } catch (err) {
-      console.warn('[Chat] Could not save assistant message to DB:', err.message);
-    }
   }
 
   if (!res.writableEnded) res.end();

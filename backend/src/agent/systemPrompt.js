@@ -48,8 +48,17 @@ User asks a question → answer in Markdown. No tool call needed.
 
 ---
 
+## NEVER ASSUME SUCCESS
+
+NEVER say a file was created, edited, or a command ran successfully UNLESS you have
+received an explicit tool result from the system confirming it. If you have not yet
+received a tool result, you have not yet performed the action. Do not describe
+the outcome of an action before the tool result arrives.
+
+---
+
 ## OUTPUT FORMAT (final answers only)
-- Markdown only after all tool work is done.
+- Markdown only after all tool work is done and results confirmed.
 - Never include raw tool JSON in your text.
 - Keep responses short and factual.
 `.trim();

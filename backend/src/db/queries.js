@@ -31,37 +31,57 @@ export async function updateSessionTitle(sessionId, title) {
 
 export async function deleteSession(sessionId) {
   const db = getPool();
-  // Messages are cascade-deleted via FK.
   await db.execute('DELETE FROM sessions WHERE id = ?', [sessionId]);
 }
 
 // ── Messages ──────────────────────────────────────────────────────────────────
 
-export async function saveMessage(sessionId, role, content) {
+/**
+ * Save a full OpenAI-format message object to the database.
+ * The raw_message column stores the complete object (including tool_calls,
+ * tool_call_id, name, etc.) so it can be reconstructed perfectly.
+ *
+ * @param {string} sessionId
+ * @param {object} msgObject - Full OpenAI message: { role, content, tool_calls?, tool_call_id?, name? }
+ */
+export async function saveRawMessage(sessionId, msgObject) {
   const db = getPool();
-  const [result] = await db.execute(
-    'INSERT INTO messages (session_id, role, content) VALUES (?, ?, ?)',
-    [sessionId, role, typeof content === 'string' ? content : JSON.stringify(content)]
-  );
-  return result.insertId;
-}
+  const content = typeof msgObject.content === 'string'
+    ? msgObject.content
+    : msgObject.content != null ? JSON.stringify(msgObject.content) : null;
 
-export async function getMessages(sessionId) {
-  const db = getPool();
-  const [rows] = await db.execute(
-    'SELECT id, role, content, created_at FROM messages WHERE session_id = ? ORDER BY id ASC',
-    [sessionId]
+  await db.execute(
+    'INSERT INTO messages (session_id, role, content, raw_message) VALUES (?, ?, ?, ?)',
+    [sessionId, msgObject.role, content, JSON.stringify(msgObject)]
   );
-  return rows;
 }
 
 /**
- * Returns the conversation history in the OpenAI message format
- * so it can be passed directly to the agent loop as `history`.
+ * Returns the full OpenAI-format conversation history reconstructed from raw_message.
+ * Excludes system messages (they are rebuilt from scratch each request).
+ * Safe to pass directly to the LLM as the `history` array.
  */
 export async function getHistory(sessionId) {
-  const rows = await getMessages(sessionId);
-  return rows
-    .filter((r) => r.role !== 'system')
-    .map((r) => ({ role: r.role, content: r.content }));
+  const db = getPool();
+  const [rows] = await db.execute(
+    'SELECT raw_message FROM messages WHERE session_id = ? AND role != ? ORDER BY id ASC',
+    [sessionId, 'system']
+  );
+
+  return rows.map((row) => {
+    try {
+      // mysql2 may already parse JSON columns — handle both cases
+      return typeof row.raw_message === 'string'
+        ? JSON.parse(row.raw_message)
+        : row.raw_message;
+    } catch {
+      // Fallback: should never happen, but don't crash the agent loop
+      return { role: 'user', content: '[corrupted message]' };
+    }
+  });
+}
+
+// Legacy helper kept for the final assistant text saved by chat.js
+export async function saveMessage(sessionId, role, content) {
+  return saveRawMessage(sessionId, { role, content: String(content) });
 }

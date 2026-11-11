@@ -5,6 +5,7 @@ import {
   allToolDefinitions,
   executeTool as dispatchTool,
 } from '../tools/registry.js';
+import { saveRawMessage }    from '../db/queries.js';
 import crypto from 'crypto';
 
 const MAX_ITERATIONS = parseInt(process.env.MAX_ITERATIONS || '10', 10);
@@ -21,71 +22,130 @@ async function streamTokens(text, emit) {
   }
 }
 
-// Known tool names for hallucination detection
 const KNOWN_TOOL_NAMES = new Set([
   'read_file', 'search_files', 'list_directory',
   'write_file', 'edit_file', 'run_terminal',
 ]);
 
 /**
- * Detect if the LLM hallucinated a tool call as plain text in content.
- * Returns parsed { toolName, toolArgs } if hallucination found, else null.
+ * Hard intercept: scan content for ANY embedded JSON tool calls, extract ALL of
+ * them, strip them from the text, and return synthetic tool_calls + cleaned content.
+ *
+ * Handles every format Qwen/Ollama has been observed to emit:
+ *   • ```json {"name": "...", "arguments": {...}} ```
+ *   • {"name": "...", "arguments": {...}}   (bare JSON)
+ *   • <tool_call>{"name": "...", ...}</tool_call>
+ *   • [{"name": "...", ...}, ...]           (array of calls)
+ *   • {"function": {"name": "...", "arguments": ...}}
+ *
+ * @returns {{ toolCalls: Array|null, cleanedContent: string }}
  */
-function detectHallucinatedToolCall(content) {
-  if (!content || typeof content !== 'string') return null;
+function hardInterceptToolCalls(content) {
+  if (!content || typeof content !== 'string') {
+    return { toolCalls: null, cleanedContent: content };
+  }
 
-  // Pattern 1: ```json { "name": "tool_name", ... } ```
-  // Pattern 2: { "name": "tool_name", "arguments": {...} }
-  // Pattern 3: <tool_call>...</tool_call>
-  // Pattern 4: tool_name({ ... }) style
+  const found = [];    // { toolName, toolArgs, raw: string }
+  let work = content;
 
-  const jsonBlockMatch = content.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/);
-  const rawJsonMatch   = content.match(/(\{"name"\s*:\s*"(\w+)"[\s\S]*?\})/);
-  const toolTagMatch   = content.match(/<tool_call>([\s\S]*?)<\/tool_call>/i);
+  // ── Extractor: try to parse a JSON blob and pull name+args from it ──────────
+  function tryExtract(jsonStr, rawToStrip) {
+    let parsed;
+    try { parsed = JSON.parse(jsonStr); } catch { return false; }
 
-  const candidates = [
-    jsonBlockMatch?.[1],
-    rawJsonMatch?.[1],
-    toolTagMatch?.[1],
-  ].filter(Boolean);
+    // Could be an array of calls
+    const items = Array.isArray(parsed) ? parsed : [parsed];
 
-  for (const candidate of candidates) {
-    try {
-      const parsed = JSON.parse(candidate);
+    let anyFound = false;
+    for (const item of items) {
+      const name = item.name ?? item.function?.name;
+      let   args = item.arguments ?? item.parameters ?? item.args
+                ?? item.function?.arguments ?? {};
 
-      // OpenAI-style: { "name": "...", "arguments": {...} }
-      const name = parsed.name ?? parsed.function?.name;
-      const args = parsed.arguments ?? parsed.parameters ?? parsed.args ?? {};
-
-      if (name && KNOWN_TOOL_NAMES.has(name)) {
-        console.warn(`[AgentLoop] Hallucinated tool call detected: ${name}`);
-        return { toolName: name, toolArgs: typeof args === 'string' ? JSON.parse(args) : args };
+      if (!name || !KNOWN_TOOL_NAMES.has(name)) continue;
+      if (typeof args === 'string') {
+        try { args = JSON.parse(args); } catch { args = {}; }
       }
-    } catch (_) {
-      continue;
+
+      found.push({ toolName: name, toolArgs: args, raw: rawToStrip });
+      anyFound = true;
     }
+    return anyFound;
   }
 
-  // Pattern: direct tool name + JSON args anywhere in text
-  for (const toolName of KNOWN_TOOL_NAMES) {
-    const pattern = new RegExp(`\\b${toolName}\\s*\\(([\\s\\S]*?)\\)`, 'i');
-    const m = content.match(pattern);
-    if (m) {
-      try {
-        const toolArgs = JSON.parse(m[1]);
-        console.warn(`[AgentLoop] Hallucinated tool call (function style) detected: ${toolName}`);
-        return { toolName, toolArgs };
-      } catch (_) {}
-    }
-  }
+  // ── Pass 1: fenced code blocks  ```json ... ``` ───────────────────────────
+  work = work.replace(/```(?:json|tool_call)?\s*([\s\S]*?)```/gi, (match, inner) => {
+    if (tryExtract(inner.trim(), match)) return '';   // strip on hit
+    return match;                                     // keep on miss
+  });
 
-  return null;
+  // ── Pass 2: <tool_call>...</tool_call> tags ───────────────────────────────
+  work = work.replace(/<tool_call>([\s\S]*?)<\/tool_call>/gi, (match, inner) => {
+    if (tryExtract(inner.trim(), match)) return '';
+    return match;
+  });
+
+  // ── Pass 3: bare JSON objects/arrays anywhere in the remaining text ────────
+  // Scan left-to-right for { or [ and try progressively longer substrings.
+  const stripped3 = [];
+  let i = 0;
+  while (i < work.length) {
+    const ch = work[i];
+    if (ch !== '{' && ch !== '[') { stripped3.push(ch); i++; continue; }
+
+    let matched = false;
+    // Try from longest to shortest brace-balanced substring starting at i
+    let depth = 0;
+    for (let j = i; j < work.length; j++) {
+      if (work[j] === ch || (ch === '[' ? work[j] === '[' : work[j] === '{')) depth++;
+      if (work[j] === (ch === '[' ? ']' : '}')) { depth--; }
+      if (depth === 0) {
+        const slice = work.slice(i, j + 1);
+        if (tryExtract(slice, slice)) {
+          i = j + 1;  // skip past entire JSON blob
+          matched = true;
+          break;
+        }
+        break; // give up on this brace — not valid JSON for us
+      }
+    }
+    if (!matched) { stripped3.push(ch); i++; }
+  }
+  work = stripped3.join('');
+
+  if (found.length === 0) return { toolCalls: null, cleanedContent: content };
+
+  console.warn(`[HardIntercept] Extracted ${found.length} tool call(s) from content:`,
+    found.map((f) => f.toolName).join(', '));
+
+  // Build synthetic tool_calls array in OpenAI format
+  const toolCalls = found.map((f) => ({
+    id      : `call_${crypto.randomUUID()}`,
+    type    : 'function',
+    function: {
+      name     : f.toolName,
+      arguments: JSON.stringify(f.toolArgs),
+    },
+  }));
+
+  // Clean up leftover blank lines from stripped JSON
+  const cleanedContent = work.replace(/\n{3,}/g, '\n\n').trim() || null;
+
+  return { toolCalls, cleanedContent };
 }
 
 /**
  * Run the ReAct agent loop for a single user message.
+ *
+ * @param {object}   options
+ * @param {string}   options.message
+ * @param {string}   options.projectRoot
+ * @param {Function} options.emit
+ * @param {Function} options.waitForApproval
+ * @param {Array}    [options.history]    - Prior messages loaded from DB (full OpenAI format).
+ * @param {string}   [options.sessionId]  - If provided, every message is persisted to DB.
  */
-export async function runAgentLoop({ message, projectRoot, emit, waitForApproval, history = [] }) {
+export async function runAgentLoop({ message, projectRoot, emit, waitForApproval, history = [], sessionId = null }) {
   const systemPrompt = buildSystemPrompt(projectRoot);
 
   const messages = [
@@ -93,6 +153,14 @@ export async function runAgentLoop({ message, projectRoot, emit, waitForApproval
     ...history,
     { role: 'user', content: message },
   ];
+
+  // Fire-and-forget DB persist — errors are logged but never crash the loop.
+  const persist = (msgObject) => {
+    if (!sessionId) return;
+    saveRawMessage(sessionId, msgObject).catch((err) =>
+      console.warn('[AgentLoop] DB persist failed:', err.message)
+    );
+  };
 
   let iteration = 0;
 
@@ -110,40 +178,29 @@ export async function runAgentLoop({ message, projectRoot, emit, waitForApproval
       return;
     }
 
-    // ── Normalize: some Ollama versions return tool_calls as null instead of absent ──
+    // ── Normalize null/empty tool_calls from Ollama ───────────────────────────
     if (!assistantMessage.tool_calls || assistantMessage.tool_calls.length === 0) {
       delete assistantMessage.tool_calls;
     }
 
-    // ── Hallucination recovery: LLM printed tool call as text ─────────────────
+    // ── HARD INTERCEPT: extract tool calls embedded in content text ───────────
     if (!assistantMessage.tool_calls && assistantMessage.content) {
-      const hallucination = detectHallucinatedToolCall(assistantMessage.content);
-      if (hallucination) {
-        console.warn('[AgentLoop] Recovering from hallucinated tool call. Injecting correction.');
-
-        // Push assistant's hallucinated message so LLM sees it
-        messages.push({ role: 'assistant', content: assistantMessage.content });
-
-        // Inject a correction as a user follow-up
-        messages.push({
-          role: 'user',
-          content:
-            'SYSTEM CORRECTION: You printed a tool call as plain text instead of using the ' +
-            'function-calling API. This is not allowed. You MUST invoke tools through the API ' +
-            'tool_calls mechanism — do NOT write JSON in your message. ' +
-            `Please retry your action for "${hallucination.toolName}" using a proper tool call now.`,
-        });
-
-        // Retry (count as same iteration — don't increment)
-        iteration--; // undo the increment so this is a retry, not an extra step
-        continue;
+      const { toolCalls, cleanedContent } = hardInterceptToolCalls(assistantMessage.content);
+      if (toolCalls) {
+        assistantMessage.tool_calls = toolCalls;
+        assistantMessage.content    = cleanedContent;
       }
     }
 
-    messages.push({ role: 'assistant', ...assistantMessage });
+    // Build the full assistant message object and push to in-memory history
+    const assistantMsg = { role: 'assistant', ...assistantMessage };
+    messages.push(assistantMsg);
 
     // ── Branch A: tool calls ──────────────────────────────────────────────────
     if (assistantMessage.tool_calls && assistantMessage.tool_calls.length > 0) {
+      // Persist the assistant message WITH tool_calls so next turn has full context
+      persist(assistantMsg);
+
       for (const toolCall of assistantMessage.tool_calls) {
         const toolName = toolCall.function?.name;
         if (!toolName) {
@@ -159,7 +216,6 @@ export async function runAgentLoop({ message, projectRoot, emit, waitForApproval
           toolArgs = {};
         }
 
-        // Ensure tool_call has an id (some Ollama builds omit it)
         if (!toolCall.id) toolCall.id = `call_${crypto.randomUUID()}`;
 
         emit('tool_call', { tool: toolName, args: toolArgs });
@@ -197,16 +253,19 @@ export async function runAgentLoop({ message, projectRoot, emit, waitForApproval
         }
 
         emit('tool_result', {
-          tool: toolName,
+          tool  : toolName,
           result: toolResult,
           ...(toolResult?.error ? { error: toolResult.error } : {}),
         });
 
-        messages.push({
-          role: 'tool',
+        const toolMsg = {
+          role        : 'tool',
           tool_call_id: toolCall.id,
-          content: JSON.stringify(toolResult),
-        });
+          content     : JSON.stringify(toolResult),
+        };
+        messages.push(toolMsg);
+        // Persist tool result message so the next turn sees what the tool returned
+        persist(toolMsg);
       }
 
       continue;
@@ -217,6 +276,8 @@ export async function runAgentLoop({ message, projectRoot, emit, waitForApproval
 
     if (finalContent && finalContent.trim().length > 0) {
       console.log('[AgentLoop] Final answer received. Streaming tokens…');
+      // Persist the final assistant text message
+      persist({ role: 'assistant', content: finalContent });
       await streamTokens(finalContent, emit);
       emit('done', { fullContent: finalContent });
       return;
@@ -231,7 +292,7 @@ export async function runAgentLoop({ message, projectRoot, emit, waitForApproval
 
   console.warn(`[AgentLoop] Reached MAX_ITERATIONS (${MAX_ITERATIONS}).`);
   emit('iteration_limit', {
-    summary: `Agent menggunakan semua ${MAX_ITERATIONS} iterasi tanpa jawaban akhir.`,
+    summary   : `Agent menggunakan semua ${MAX_ITERATIONS} iterasi tanpa jawaban akhir.`,
     iterations: MAX_ITERATIONS,
   });
 }
