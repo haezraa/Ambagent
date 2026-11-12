@@ -4,6 +4,7 @@ import { toolDefinition as listDirectoryDef, executeTool as executeListDirectory
 import { toolDefinition as writeFileDef,     executeTool as executeWriteFile     } from './writeFile.js';
 import { toolDefinition as editFileDef,      executeTool as executeEditFile      } from './editFile.js';
 import { toolDefinition as runTerminalDef,   executeTool as executeRunTerminal   } from './runTerminal.js';
+import { toolDefinition as deleteFileDef,    executeTool as executeDeleteFile    } from './deleteFile.js';
 
 export const allToolDefinitions = [
   readFileDef,
@@ -12,6 +13,7 @@ export const allToolDefinitions = [
   writeFileDef,
   editFileDef,
   runTerminalDef,
+  deleteFileDef,
 ];
 
 const TOOL_MAP = new Map([
@@ -21,6 +23,7 @@ const TOOL_MAP = new Map([
   ['write_file',      executeWriteFile],
   ['edit_file',       executeEditFile],
   ['run_terminal',    executeRunTerminal],
+  ['delete_file',     executeDeleteFile],
 ]);
 
 export async function executeTool(toolName, args, projectRoot) {

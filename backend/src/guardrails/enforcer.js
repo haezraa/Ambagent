@@ -5,7 +5,7 @@ import fs   from 'fs';
 const SAFE_TOOLS = new Set(['read_file', 'search_files', 'list_directory']);
 
 // Tools that require human approval before execution.
-export const APPROVAL_REQUIRED_TOOLS = new Set(['write_file', 'edit_file', 'run_terminal']);
+export const APPROVAL_REQUIRED_TOOLS = new Set(['write_file', 'edit_file', 'run_terminal', 'delete_file']);
 
 // Suspicious patterns in arguments that flag even safe tools for review.
 const SUSPICIOUS_PATTERNS = [

@@ -33,9 +33,10 @@ Do not ask for confirmation before read-only actions. For write/terminal actions
 | search_files | Find files by glob |
 | write_file | **CREATE or OVERWRITE a file** |
 | edit_file | **EDIT specific lines in a file** |
+| delete_file | **DELETE a file or directory** |
 | run_terminal | **RUN a terminal command** |
 
-write_file, edit_file, run_terminal require human approval — but YOU must call them. The system handles the approval dialog.
+write_file, edit_file, delete_file, run_terminal require human approval — but YOU must call them. The system handles the approval dialog.
 
 ---
 
@@ -43,6 +44,7 @@ write_file, edit_file, run_terminal require human approval — but YOU must call
 
 User asks to CREATE a file → call write_file immediately.
 User asks to EDIT a file → read_file first, then call edit_file.
+User asks to DELETE a file or directory → call delete_file immediately.
 User asks to RUN something → call run_terminal immediately.
 User asks a question → answer in Markdown. No tool call needed.
 
