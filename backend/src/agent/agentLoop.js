@@ -24,7 +24,7 @@ async function streamTokens(text, emit) {
 
 const KNOWN_TOOL_NAMES = new Set([
   'read_file', 'search_files', 'list_directory',
-  'write_file', 'edit_file', 'run_terminal',
+  'write_file', 'edit_file', 'run_terminal', 'delete_file',
 ]);
 
 /**

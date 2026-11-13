@@ -189,6 +189,7 @@ export default function ApprovalDialog({ approval, onApprove, onReject }) {
   // ── Detect action type to render smart content ────────────────────────────
   const isTerminal = action === 'run_terminal';
   const isFileWrite = action === 'write_file' || action === 'edit_file';
+  const isDelete   = action === 'delete_file';
 
   // Extract command / diff info from description string (best-effort parsing)
   let commandStr = '';
@@ -215,10 +216,27 @@ export default function ApprovalDialog({ approval, onApprove, onReject }) {
     } catch (_) {}
   }
 
+  // Extract file path for delete warning
+  let deletePath = '';
+  if (isDelete) {
+    try {
+      const json = description.match(/\{[\s\S]*\}/);
+      if (json) {
+        const parsed = JSON.parse(json[0]);
+        deletePath = parsed.path ?? '';
+      }
+    } catch (_) {}
+    if (!deletePath) {
+      const m = description.match(/['"]([^'"]+)['"]/);
+      deletePath = m ? m[1] : description;
+    }
+  }
+
   const actionLabel = {
     write_file:   'Tulis File',
     edit_file:    'Edit File',
     run_terminal: 'Jalankan Terminal',
+    delete_file:  'Hapus File',
   }[action] ?? action;
 
   return (
@@ -247,6 +265,32 @@ export default function ApprovalDialog({ approval, onApprove, onReject }) {
           </>
         )}
 
+        {/* Delete warning */}
+        {isDelete && (
+          <div style={{
+            background: 'rgba(255,107,91,0.12)',
+            border: '2px solid var(--coral)',
+            borderRadius: '10px',
+            padding: '16px 20px',
+            marginBottom: '16px',
+          }}>
+            <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--coral)', marginBottom: '10px' }}>
+              ⚠️ PERINGATAN: File ini akan dihapus secara permanen. Anda yakin?
+            </div>
+            <div style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: '13px',
+              color: 'var(--cream)',
+              background: 'rgba(0,0,0,0.3)',
+              padding: '8px 12px',
+              borderRadius: '6px',
+              wordBreak: 'break-all',
+            }}>
+              {deletePath || description}
+            </div>
+          </div>
+        )}
+
         {/* File diff view */}
         {isFileWrite && oldCode && newCode ? (
           <>
@@ -257,7 +301,7 @@ export default function ApprovalDialog({ approval, onApprove, onReject }) {
           </>
         ) : (
           /* Fallback generic description */
-          !isTerminal && (
+          !isTerminal && !isDelete && (
             <>
               <div style={S.label}><IconFile /> Deskripsi Tindakan</div>
               <div style={S.descBox}>{description}</div>
