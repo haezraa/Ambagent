@@ -1,6 +1,8 @@
 import express from 'express';
-import path from 'path';
 import { runAgentLoop } from '../agent/agentLoop.js';
+import { defaultProjectRoot, resolveExistingDirectory } from '../config/projectRoot.js';
+import { getActiveConfig } from '../config/llmConfig.js';
+import { sanitizeImages } from '../config/uploads.js';
 import {
   createSession,
   getSession,
@@ -84,9 +86,19 @@ chatRouter.post('/chat', async (req, res) => {
   const { message } = req.body;
   let { sessionId } = req.body;
 
-  if (!message || typeof message !== 'string' || message.trim() === '') {
+  // ── Images (metadata only — files live in backend/uploads) ────────────────
+  const imageCheck = sanitizeImages(req.body?.images);
+  if (!imageCheck.ok) {
+    return res.status(400).json({ error: imageCheck.error });
+  }
+  const images = imageCheck.images;
+
+  const text = typeof message === 'string' ? message.trim() : '';
+  if (!text && images.length === 0) {
     return res.status(400).json({ error: 'message is required and must be a non-empty string.' });
   }
+  // A screenshot with no caption still needs a text part for most providers.
+  const userText = text || 'Tolong analisis gambar ini.';
 
   // ── SSE headers ───────────────────────────────────────────────────────────
   res.setHeader('Content-Type', 'text/event-stream');
@@ -144,17 +156,22 @@ chatRouter.post('/chat', async (req, res) => {
   };
 
   // ── Resolve / create session ──────────────────────────────────────────────
+  let sessionRecord = null;
   try {
     if (!sessionId) {
       const session = await createSession();
       sessionId = session.id;
+      sessionRecord = session;
       emit('session_created', { sessionId });
     } else {
       const existing = await getSession(sessionId);
       if (!existing) {
         const session = await createSession();
         sessionId = session.id;
+        sessionRecord = session;
         emit('session_created', { sessionId });
+      } else {
+        sessionRecord = existing;
       }
     }
   } catch (err) {
@@ -162,9 +179,13 @@ chatRouter.post('/chat', async (req, res) => {
     // Continue without DB if it's not available.
   }
 
-  // ── Persist user message (raw format) ────────────────────────────────────
+  // ── Persist user message (raw format, images as metadata only) ────────────
   try {
-    await saveRawMessage(sessionId, { role: 'user', content: message.trim() });
+    await saveRawMessage(sessionId, {
+      role: 'user',
+      content: userText,
+      ...(images.length > 0 ? { images } : {}),
+    });
   } catch (err) {
     console.warn('[Chat] Could not save user message to DB:', err.message);
   }
@@ -181,19 +202,35 @@ chatRouter.post('/chat', async (req, res) => {
     console.warn('[Chat] Could not load history from DB:', err.message);
   }
 
-  // ── Project root ──────────────────────────────────────────────────────────
-  const rawRoot = process.env.PROJECT_ROOT || './dummy-project';
-  const projectRoot = path.resolve(process.cwd(), rawRoot);
+  // ── Project root: the session's own workspace, not a global env value ────
+  let projectRoot = defaultProjectRoot();
+  const sessionProjectPath = sessionRecord?.project_path;
+  if (sessionProjectPath) {
+    const check = resolveExistingDirectory(sessionProjectPath);
+    if (check.valid) {
+      projectRoot = check.resolved;
+    } else {
+      console.warn(`[Chat] Session workspace unusable (${check.error}) — falling back to ${projectRoot}`);
+      emit('workspace_warning', {
+        message: `Folder workspace sesi ini tidak dapat diakses (${check.error}). Menggunakan folder default: ${projectRoot}`,
+        projectPath: projectRoot,
+      });
+    }
+  }
 
   // ── Run agent loop ────────────────────────────────────────────────────────
+  const { providerId: llmProvider, model: llmModel } = getActiveConfig();
   try {
     await runAgentLoop({
-      message: message.trim(),
+      message: userText,
+      images,
       projectRoot,
       emit,
       waitForApproval,
       history,
       sessionId, // agent loop persists all intermediate messages itself
+      provider: llmProvider,
+      model   : llmModel,
     });
   } catch (err) {
     console.error('[Chat] Agent loop error:', err);

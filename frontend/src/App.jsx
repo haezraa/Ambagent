@@ -11,7 +11,7 @@ const S = {
 export default function App() {
   const {
     sessions, activeId, setActiveId,
-    fetchSessions, createSession, renameSession, deleteSession,
+    fetchSessions, createSession, renameSession, deleteSession, updateWorkspace,
   } = useSessions();
 
   // Load sessions on mount
@@ -55,6 +55,8 @@ export default function App() {
           key={activeId ?? 'no-session'}
           sessionId={activeId}
           sessionTitle={activeSession?.title}
+          projectPath={activeSession?.project_path || null}
+          onWorkspaceChange={updateWorkspace}
           onSessionCreated={handleSessionCreated}
         />
       </main>

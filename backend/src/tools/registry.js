@@ -33,5 +33,9 @@ export async function executeTool(toolName, args, projectRoot) {
       error: `Unknown tool "${toolName}". Available: ${[...TOOL_MAP.keys()].join(', ')}.`,
     };
   }
+  // The workspace is per-session and must always be supplied explicitly.
+  if (!projectRoot || typeof projectRoot !== 'string') {
+    return { error: 'No active project workspace for this session. Set a workspace folder first.' };
+  }
   return handler(args, projectRoot);
 }

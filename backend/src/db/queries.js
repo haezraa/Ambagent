@@ -1,13 +1,17 @@
 import { getPool } from './connection.js';
 import crypto from 'crypto';
+import { defaultProjectRoot } from '../config/projectRoot.js';
 
 // ── Sessions ──────────────────────────────────────────────────────────────────
 
-export async function createSession(title = 'New Chat') {
+export async function createSession(title = 'New Chat', projectPath = defaultProjectRoot()) {
   const db = getPool();
   const id = crypto.randomUUID();
-  await db.execute('INSERT INTO sessions (id, title) VALUES (?, ?)', [id, title]);
-  return { id, title };
+  await db.execute(
+    'INSERT INTO sessions (id, title, project_path) VALUES (?, ?, ?)',
+    [id, title, projectPath]
+  );
+  return { id, title, project_path: projectPath };
 }
 
 export async function getSession(sessionId) {
@@ -19,7 +23,7 @@ export async function getSession(sessionId) {
 export async function listSessions() {
   const db = getPool();
   const [rows] = await db.execute(
-    'SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC'
+    'SELECT id, title, project_path, created_at, updated_at FROM sessions ORDER BY updated_at DESC'
   );
   return rows;
 }
@@ -27,6 +31,12 @@ export async function listSessions() {
 export async function updateSessionTitle(sessionId, title) {
   const db = getPool();
   await db.execute('UPDATE sessions SET title = ? WHERE id = ?', [title, sessionId]);
+}
+
+/** Set the per-session workspace (absolute folder path). */
+export async function updateSessionWorkspace(sessionId, projectPath) {
+  const db = getPool();
+  await db.execute('UPDATE sessions SET project_path = ? WHERE id = ?', [projectPath, sessionId]);
 }
 
 export async function deleteSession(sessionId) {

@@ -32,11 +32,11 @@ export const toolDefinition = {
 export async function executeTool(args, projectRoot) {
   const { path: requestedPath, recursive = false } = args;
 
-  const { valid, resolvedPath, error: pathError } = validatePath(requestedPath, projectRoot);
+  const { valid, resolvedPath, resolvedRoot, error: pathError } = validatePath(requestedPath, projectRoot);
   if (!valid) return { error: `Invalid path: ${pathError}` };
 
   // Refuse to delete the project root itself
-  if (resolvedPath === path.resolve(projectRoot)) {
+  if (resolvedPath === resolvedRoot) {
     return { error: 'Deleting the project root is not allowed.' };
   }
 
@@ -62,7 +62,7 @@ export async function executeTool(args, projectRoot) {
 
   return {
     success: true,
-    deleted: path.relative(projectRoot, resolvedPath).replace(/\\/g, '/'),
+    deleted: path.relative(resolvedRoot, resolvedPath).replace(/\\/g, '/'),
     type   : stat.isDirectory() ? 'directory' : 'file',
   };
 }

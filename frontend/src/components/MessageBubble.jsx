@@ -1,4 +1,4 @@
-import React, { memo } from 'react';
+import React, { memo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
@@ -12,6 +12,21 @@ const S = {
   label: { fontSize: '11px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '5px', color: 'var(--cream-muted)' },
   labelUser: { color: 'var(--coral)' },
   bubble: { maxWidth: '82%', borderRadius: '14px', padding: '11px 16px', lineHeight: 1.65, wordBreak: 'break-word', position: 'relative' },
+  imageRow: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' },
+  image: {
+    maxWidth: '220px', maxHeight: '180px', borderRadius: '9px', display: 'block',
+    border: '1px solid rgba(20,18,61,0.35)', cursor: 'zoom-in', objectFit: 'cover',
+    background: 'rgba(20,18,61,0.25)',
+  },
+  lightbox: {
+    position: 'fixed', inset: 0, zIndex: 1200, background: 'rgba(0,0,0,0.86)',
+    display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '28px',
+    cursor: 'zoom-out', animation: 'backdropFadeIn 0.15s ease-out',
+  },
+  lightboxImg: {
+    maxWidth: '94vw', maxHeight: '92vh', borderRadius: '10px',
+    boxShadow: '0 24px 80px rgba(0,0,0,0.75)', objectFit: 'contain',
+  },
   bubbleUser: {
     background: 'linear-gradient(135deg, var(--coral-dark) 0%, var(--coral) 100%)',
     color: '#fff',
@@ -58,10 +73,12 @@ function CodeBlock({ node, inline, className, children, ...props }) {
 }
 
 function MessageBubble({ message }) {
-  const { role, content, status, toolTrace } = message;
+  const { role, content, status, toolTrace, images } = message;
+  const [lightbox, setLightbox] = useState(null);
   const isUser = role === 'user';
   const isError = status === 'error';
   const isStreaming = status === 'streaming';
+  const hasImages = Array.isArray(images) && images.length > 0;
 
   return (
     <div style={{ ...S.wrapper, ...(isUser ? S.wrapperUser : S.wrapperAssistant) }} className="message-appear">
@@ -71,7 +88,23 @@ function MessageBubble({ message }) {
 
       <div style={{ ...S.bubble, ...(isUser ? S.bubbleUser : S.bubbleAssistant), ...(isError ? S.bubbleError : {}) }}>
         {isUser ? (
-          <span>{content}</span>
+          <>
+            {hasImages && (
+              <div style={S.imageRow}>
+                {images.map((img) => (
+                  <img
+                    key={img.url}
+                    src={img.url}
+                    alt={img.filename || 'lampiran'}
+                    style={S.image}
+                    onClick={() => setLightbox(img)}
+                    title="Klik untuk memperbesar"
+                  />
+                ))}
+              </div>
+            )}
+            {content && <span>{content}</span>}
+          </>
         ) : (
           <div className="markdown-body">
             <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ code: CodeBlock }}>
@@ -81,6 +114,12 @@ function MessageBubble({ message }) {
           </div>
         )}
       </div>
+
+      {lightbox && (
+        <div style={S.lightbox} onClick={() => setLightbox(null)} role="dialog" aria-modal="true">
+          <img src={lightbox.url} alt={lightbox.filename || 'lampiran'} style={S.lightboxImg} />
+        </div>
+      )}
     </div>
   );
 }

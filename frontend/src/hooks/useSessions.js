@@ -59,9 +59,34 @@ export function useSessions() {
     }
   }, []);
 
+  /**
+   * Change the project workspace of a session.
+   * Returns { ok: true, projectPath } or { ok: false, error }.
+   */
+  const updateWorkspace = useCallback(async (id, projectPath) => {
+    try {
+      const r = await fetch(`${API}/sessions/${id}/workspace`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectPath }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        return { ok: false, error: data.error || `HTTP ${r.status}` };
+      }
+      setSessions((prev) =>
+        prev.map((s) => (s.id === id ? { ...s, project_path: data.projectPath } : s))
+      );
+      return { ok: true, projectPath: data.projectPath };
+    } catch (err) {
+      console.error('[useSessions] updateWorkspace error:', err);
+      return { ok: false, error: err.message };
+    }
+  }, []);
+
   return {
     sessions, activeId, loading,
     setActiveId, setLoading,
-    fetchSessions, createSession, renameSession, deleteSession,
+    fetchSessions, createSession, renameSession, deleteSession, updateWorkspace,
   };
 }

@@ -2,7 +2,13 @@ import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import { chatRouter } from './routes/chat.js';
+import { workspaceRouter } from './routes/workspace.js';
+import { settingsRouter } from './routes/settings.js';
+import { uploadRouter } from './routes/upload.js';
 import { initDb } from './db/connection.js';
+import { defaultProjectRoot } from './config/projectRoot.js';
+import { getActiveConfig } from './config/llmConfig.js';
+import { ensureUploadsDir } from './config/uploads.js';
 
 const app  = express();
 const PORT = process.env.PORT || 3001;
@@ -10,13 +16,23 @@ const PORT = process.env.PORT || 3001;
 app.use(cors());
 app.use(express.json());
 app.use('/api', chatRouter);
+app.use('/api', workspaceRouter);
+app.use('/api', settingsRouter);
+app.use('/api', uploadRouter);
+
+// Chat images are served back to the browser so history survives a reload.
+app.use('/uploads', express.static(ensureUploadsDir(), {
+  fallthrough: true,
+  maxAge: '7d',
+}));
 
 app.get('/health', (_req, res) => {
+  const { providerId, model } = getActiveConfig();
   res.json({
     status      : 'ok',
-    llmBaseUrl  : process.env.LLM_BASE_URL,
-    model       : process.env.MODEL_NAME,
-    projectRoot : process.env.PROJECT_ROOT,
+    provider    : providerId,
+    model,
+    defaultProjectRoot: defaultProjectRoot(),
     db          : process.env.DB_NAME || 'ambagent',
   });
 });
@@ -37,13 +53,14 @@ async function start() {
   }
 
   app.listen(PORT, () => {
+    const { providerId, model } = getActiveConfig();
     console.log('╔══════════════════════════════════════════════╗');
     console.log('║       Ambagent Backend — Started             ║');
     console.log('╠══════════════════════════════════════════════╣');
     console.log(`║  Port        : ${String(PORT).padEnd(29)}║`);
-    console.log(`║  LLM URL     : ${String(process.env.LLM_BASE_URL || 'http://localhost:11434').padEnd(29)}║`);
-    console.log(`║  Model       : ${String(process.env.MODEL_NAME || 'qwen2.5-coder:7b').padEnd(29)}║`);
-    console.log(`║  Project Root: ${String(process.env.PROJECT_ROOT || './dummy-project').padEnd(29)}║`);
+    console.log(`║  Provider    : ${String(providerId).padEnd(29)}║`);
+    console.log(`║  Model       : ${String(model).padEnd(29)}║`);
+    console.log(`║  Default Root: ${String(defaultProjectRoot()).padEnd(29)}║`);
     console.log(`║  DB          : ${String(process.env.DB_NAME || 'ambagent').padEnd(29)}║`);
     console.log('╚══════════════════════════════════════════════╝');
   });

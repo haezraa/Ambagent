@@ -1,5 +1,5 @@
 import { exec } from 'child_process';
-import path from 'path';
+import { validatePath } from '../guardrails/enforcer.js';
 
 // Commands allowed to run (prefix whitelist).
 const ALLOWED_PREFIXES = [
@@ -66,14 +66,22 @@ export async function executeTool(args, projectRoot) {
 
   const timeout = Math.min(timeout_ms || 30000, 120000);
 
+  // Every command runs inside the session's own workspace folder.
+  const rootCheck = validatePath('.', projectRoot);
+  if (!rootCheck.valid) {
+    return { error: `Invalid project workspace: ${rootCheck.error}` };
+  }
+  const cwd = rootCheck.resolvedRoot;
+
   return new Promise((resolve) => {
-    exec(cmd, { cwd: projectRoot, timeout, shell: true }, (err, stdout, stderr) => {
+    exec(cmd, { cwd, timeout, shell: true }, (err, stdout, stderr) => {
       resolve({
         success: !err || err.code === 0,
         exitCode: err ? err.code : 0,
         stdout: stdout.trim(),
         stderr: stderr.trim(),
         command: cmd,
+        cwd,
       });
     });
   });

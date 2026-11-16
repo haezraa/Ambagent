@@ -21,6 +21,13 @@ out/
 !.env.example
 !backend/.env.example
 
+# LLM settings lokal (berisi API Key — JANGAN pernah di-commit)
+backend/data/
+backend/data/llm-settings.json
+
+# Gambar chat hasil upload (disimpan di disk, bukan di git/DB)
+backend/uploads/
+
 # Logs
 logs
 *.log

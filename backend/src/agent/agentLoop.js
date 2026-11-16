@@ -142,16 +142,22 @@ function hardInterceptToolCalls(content) {
  * @param {string}   options.projectRoot
  * @param {Function} options.emit
  * @param {Function} options.waitForApproval
- * @param {Array}    [options.history]    - Prior messages loaded from DB (full OpenAI format).
+ * @param {Array}    [options.history]    - Prior messages loaded from DB (full [OI] format).
  * @param {string}   [options.sessionId]  - If provided, every message is persisted to DB.
+ * @param {Array}    [options.images]     - Image metadata [{ url, filename, mimeType }] for the user turn.
  */
-export async function runAgentLoop({ message, projectRoot, emit, waitForApproval, history = [], sessionId = null }) {
+export async function runAgentLoop({ message, images = [], projectRoot, emit, waitForApproval, history = [], sessionId = null, provider, model }) {
   const systemPrompt = buildSystemPrompt(projectRoot);
 
   const messages = [
     { role: 'system', content: systemPrompt },
     ...history,
-    { role: 'user', content: message },
+    {
+      role: 'user',
+      content: message,
+      // llmClient turns this into a multimodal content array at request time.
+      ...(Array.isArray(images) && images.length > 0 ? { images } : {}),
+    },
   ];
 
   // Fire-and-forget DB persist — errors are logged but never crash the loop.
@@ -172,7 +178,7 @@ export async function runAgentLoop({ message, projectRoot, emit, waitForApproval
 
     let assistantMessage;
     try {
-      assistantMessage = await callLLM({ messages, tools: allToolDefinitions });
+      assistantMessage = await callLLM({ messages, tools: allToolDefinitions, provider, model });
     } catch (err) {
       emit('error', { message: `LLM call failed: ${err.message}` });
       return;

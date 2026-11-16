@@ -1,8 +1,29 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useChat } from '../hooks/useChat.js';
 import MessageBubble from './MessageBubble.jsx';
 import ApprovalDialog from './ApprovalDialog.jsx';
 import InputBox from './InputBox.jsx';
+import WorkspaceModal from './WorkspaceModal.jsx';
+import ModelModal from './ModelModal.jsx';
+
+// Folder icon (SVG inline, thesvg.org style)
+const IconFolder = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+  </svg>
+);
+
+// Chip / AI icon (SVG inline, thesvg.org style)
+const IconChip = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="4" y="4" width="16" height="16" rx="2"/>
+    <rect x="9" y="9" width="6" height="6"/>
+    <line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/>
+    <line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/>
+    <line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/>
+    <line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>
+  </svg>
+);
 
 const S = {
   container: { display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0 },
@@ -15,9 +36,47 @@ const S = {
     alignItems: 'center',
     gap: '10px',
   },
-  headerTitle: { fontSize: '14px', fontWeight: 600, color: 'var(--cream)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  headerTitle: { fontSize: '14px', fontWeight: 600, color: 'var(--cream)', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   statusDot: { width: '7px', height: '7px', borderRadius: '50%', backgroundColor: 'var(--coral)', boxShadow: '0 0 6px var(--coral)', flexShrink: 0 },
   statusLabel: { fontSize: '12px', color: 'var(--cream-muted)', fontWeight: 500 },
+  workspaceBtn: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    maxWidth: '170px',
+    background: 'rgba(244,237,224,0.06)',
+    border: '1px solid var(--border)',
+    borderRadius: '8px',
+    padding: '4px 10px',
+    color: 'var(--cream-muted)',
+    fontSize: '12px',
+    fontWeight: 500,
+    fontFamily: 'inherit',
+    cursor: 'pointer',
+    flexShrink: 0,
+    transition: 'border-color 0.15s, color 0.15s, background 0.15s',
+  },
+  workspaceIcon: { color: 'var(--coral)', display: 'flex', flexShrink: 0 },
+  workspaceName: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  modelBtn: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    maxWidth: '210px',
+    background: 'rgba(244,237,224,0.06)',
+    border: '1px solid var(--border)',
+    borderRadius: '8px',
+    padding: '4px 10px',
+    color: 'var(--cream-muted)',
+    fontSize: '12px',
+    fontWeight: 500,
+    fontFamily: 'inherit',
+    cursor: 'pointer',
+    flexShrink: 0,
+    transition: 'border-color 0.15s, color 0.15s, background 0.15s',
+  },
+  modelIcon: { color: 'var(--coral)', display: 'flex', flexShrink: 0 },
+  modelName: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   messages: {
     flex: 1,
     overflowY: 'auto',
@@ -76,11 +135,34 @@ const SUGGESTIONS = [
   'Jalankan npm install',
 ];
 
-export default function ChatWindow({ sessionId, sessionTitle, onSessionCreated }) {
+export default function ChatWindow({ sessionId, sessionTitle, projectPath, onWorkspaceChange, onSessionCreated }) {
   const { messages, isLoading, pendingApproval, sendMessage, approveAction, loadHistory, setMessages } =
     useChat({ sessionId, onSessionCreated });
 
   const messagesEndRef = useRef(null);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [llm, setLlm] = useState(null);
+
+  const loadLlm = useCallback(async () => {
+    try {
+      const r = await fetch('/api/settings/llm');
+      if (!r.ok) return;
+      setLlm(await r.json());
+    } catch (_) { /* header badge simply stays generic */ }
+  }, []);
+
+  useEffect(() => { loadLlm(); }, [loadLlm]);
+
+  // "Ollama · qwen2.5-coder:7b" — parentheticals dropped to save header space.
+  const llmLabel = llm
+    ? `${(llm.providers?.find((p) => p.id === llm.activeProvider)?.label || llm.activeProvider).replace(/\s*\(.*?\)\s*/g, '')} · ${llm.activeModel}`
+    : 'Model';
+
+  // Last segment of the active workspace path (e.g. "WebSaya").
+  const workspaceLabel = projectPath
+    ? (projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || projectPath)
+    : null;
 
   // Load history when session switches
   useEffect(() => {
@@ -102,6 +184,47 @@ export default function ChatWindow({ sessionId, sessionTitle, onSessionCreated }
       {/* Header */}
       <div style={S.header}>
         <span style={S.headerTitle}>{sessionTitle || 'Ambagent — Asisten Coding Aktif'}</span>
+
+        {/* Model & provider selector */}
+        <button
+          style={S.modelBtn}
+          onClick={() => setModelOpen(true)}
+          title="Ganti provider / model / API key"
+          onMouseEnter={(e) => {
+            e.currentTarget.style.borderColor = 'var(--coral)';
+            e.currentTarget.style.color = 'var(--cream)';
+            e.currentTarget.style.background = 'rgba(255,107,91,0.08)';
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.borderColor = 'var(--border)';
+            e.currentTarget.style.color = 'var(--cream-muted)';
+            e.currentTarget.style.background = 'rgba(244,237,224,0.06)';
+          }}
+        >
+          <span style={S.modelIcon}><IconChip /></span>
+          <span style={S.modelName}>{llmLabel}</span>
+        </button>
+
+        {/* Workspace selector — opens the folder picker */}
+        <button
+          style={S.workspaceBtn}
+          onClick={() => setWorkspaceOpen(true)}
+          title={projectPath || 'Pilih folder proyek untuk sesi ini'}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.borderColor = 'var(--coral)';
+            e.currentTarget.style.color = 'var(--cream)';
+            e.currentTarget.style.background = 'rgba(255,107,91,0.08)';
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.borderColor = 'var(--border)';
+            e.currentTarget.style.color = 'var(--cream-muted)';
+            e.currentTarget.style.background = 'rgba(244,237,224,0.06)';
+          }}
+        >
+          <span style={S.workspaceIcon}><IconFolder /></span>
+          <span style={S.workspaceName}>{workspaceLabel || 'Pilih workspace'}</span>
+        </button>
+
         <div style={S.statusDot} />
         <span style={S.statusLabel}>Online</span>
       </div>
@@ -157,9 +280,32 @@ export default function ChatWindow({ sessionId, sessionTitle, onSessionCreated }
         />
       )}
 
+      {/* Model & provider picker */}
+      {modelOpen && (
+        <ModelModal
+          onClose={() => setModelOpen(false)}
+          onSaved={(data) => setLlm((prev) => (prev ? { ...prev, activeProvider: data.activeProvider, activeModel: data.activeModel, providers: data.providers || prev.providers } : prev))}
+        />
+      )}
+
+      {/* Workspace picker */}
+      {workspaceOpen && (
+        <WorkspaceModal
+          sessionId={sessionId}
+          currentPath={projectPath}
+          onClose={() => setWorkspaceOpen(false)}
+          onWorkspaceChange={onWorkspaceChange}
+        />
+      )}
+
       {/* Input */}
       <div style={S.inputWrap}>
-        <InputBox onSend={sendMessage} isLoading={isLoading} />
+        <InputBox
+          onSend={sendMessage}
+          isLoading={isLoading}
+          activeProvider={llm?.activeProvider}
+          activeModel={llm?.activeModel}
+        />
       </div>
     </div>
   );

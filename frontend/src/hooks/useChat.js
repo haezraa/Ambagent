@@ -52,6 +52,7 @@ export function useChat({ sessionId, onSessionCreated }) {
           id: String(m.id ?? Math.random()),
           role: m.role,
           content: m.content,
+          images: Array.isArray(m.images) ? m.images : [],
           status: 'complete',
           toolTrace: [],
         }));
@@ -61,15 +62,15 @@ export function useChat({ sessionId, onSessionCreated }) {
     }
   }, []);
 
-  const sendMessage = useCallback(async (text) => {
+  const sendMessage = useCallback(async (text, images = []) => {
     const trimmed = text.trim();
     // Use ref instead of state to avoid stale closure blocking second sends
-    if (!trimmed || isLoadingRef.current) return;
+    if ((!trimmed && images.length === 0) || isLoadingRef.current) return;
 
     const userId = crypto.randomUUID();
     setMessages((prev) => [
       ...prev,
-      { id: userId, role: 'user', content: trimmed, status: 'complete', toolTrace: [] },
+      { id: userId, role: 'user', content: trimmed, images, status: 'complete', toolTrace: [] },
     ]);
 
     const assistantId = crypto.randomUUID();
@@ -87,7 +88,11 @@ export function useChat({ sessionId, onSessionCreated }) {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, message: trimmed }),
+        body: JSON.stringify({
+          sessionId,
+          message: trimmed,
+          ...(images.length > 0 ? { images } : {}),
+        }),
       });
 
       if (!res.ok) throw new Error(`HTTP ${res.status}`);

@@ -55,13 +55,21 @@ export function checkAction({ toolName, args }) {
 }
 
 /**
- * Validates that a path stays within the project root (path traversal guard).
+ * Validates that a path stays within the given project root (path traversal
+ * guard). `projectRoot` is the *session's* workspace — never a global env value.
+ *
+ * @returns {{ valid: true, resolvedPath: string, resolvedRoot: string }
+ *          | { valid: false, error: string }}
  */
 export function validatePath(requestedPath, projectRoot) {
   if (!requestedPath || typeof requestedPath !== 'string') {
     return { valid: false, error: 'requestedPath must be a non-empty string.' };
   }
+  if (!projectRoot || typeof projectRoot !== 'string') {
+    return { valid: false, error: 'No active project workspace for this session.' };
+  }
 
+  // Resolve the root (real path when possible) and make sure it is a directory.
   let resolvedRoot;
   try {
     resolvedRoot = fs.realpathSync(path.resolve(projectRoot));
@@ -69,18 +77,38 @@ export function validatePath(requestedPath, projectRoot) {
     resolvedRoot = path.resolve(projectRoot);
   }
 
-  const candidate = path.isAbsolute(requestedPath)
+  try {
+    if (!fs.statSync(resolvedRoot).isDirectory()) {
+      return { valid: false, error: `Project workspace "${resolvedRoot}" is not a directory.` };
+    }
+  } catch (_) {
+    return { valid: false, error: `Project workspace "${resolvedRoot}" does not exist.` };
+  }
+
+  let candidate = path.isAbsolute(requestedPath)
     ? path.normalize(requestedPath)
     : path.resolve(resolvedRoot, requestedPath);
 
-  const rootWithSep = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
+  // Follow symlinks/junctions on paths that already exist so a link inside the
+  // workspace cannot be used to escape it.
+  try {
+    candidate = fs.realpathSync(candidate);
+  } catch (_) {
+    // Path does not exist yet (e.g. write_file creating a new file) — keep it.
+  }
 
-  if (candidate !== resolvedRoot && !candidate.startsWith(rootWithSep)) {
+  // Windows paths are case-insensitive; compare accordingly.
+  const normalize = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const cmpRoot = normalize(resolvedRoot);
+  const cmpCandidate = normalize(candidate);
+  const rootWithSep = cmpRoot.endsWith(path.sep) ? cmpRoot : cmpRoot + path.sep;
+
+  if (cmpCandidate !== cmpRoot && !cmpCandidate.startsWith(rootWithSep)) {
     return {
       valid: false,
       error: `Path traversal detected. "${candidate}" is outside project root "${resolvedRoot}".`,
     };
   }
 
-  return { valid: true, resolvedPath: candidate };
+  return { valid: true, resolvedPath: candidate, resolvedRoot };
 }

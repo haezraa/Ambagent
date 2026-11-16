@@ -28,7 +28,7 @@ export async function executeTool(args, projectRoot) {
   const { path: requestedPath } = args;
   const targetPath = requestedPath === '' ? '.' : requestedPath;
 
-  const { valid, resolvedPath, error: pathError } = validatePath(targetPath, projectRoot);
+  const { valid, resolvedPath, resolvedRoot, error: pathError } = validatePath(targetPath, projectRoot);
   if (!valid) return { error: `Invalid path: ${pathError}` };
 
   let stat;
@@ -63,7 +63,7 @@ export async function executeTool(args, projectRoot) {
   );
 
   return {
-    path: path.relative(projectRoot, resolvedPath).replace(/\\/g, '/') || '.',
+    path: path.relative(resolvedRoot, resolvedPath).replace(/\\/g, '/') || '.',
     items,
     count: items.length,
   };

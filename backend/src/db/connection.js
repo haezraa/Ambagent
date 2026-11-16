@@ -1,4 +1,5 @@
 import mysql from 'mysql2/promise';
+import { defaultProjectRoot } from '../config/projectRoot.js';
 
 let pool = null;
 
@@ -28,6 +29,36 @@ export async function initDb() {
       updated_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
   `);
+
+  // ── Migration: sessions.project_path ───────────────────────────────────────
+  // Additive only — existing sessions keep their data and get the default path.
+  const [cols] = await db.execute(`
+    SELECT COLUMN_NAME
+      FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME   = 'sessions'
+       AND COLUMN_NAME  = 'project_path'
+  `);
+
+  if (cols.length === 0) {
+    await db.execute(`
+      ALTER TABLE sessions
+        ADD COLUMN project_path VARCHAR(512) NULL AFTER title
+    `);
+    console.log('[DB] Migration applied: sessions.project_path added.');
+  }
+
+  // Backfill sessions that predate the column (or were created without it).
+  const fallbackRoot = defaultProjectRoot();
+  const [backfill] = await db.execute(
+    `UPDATE sessions
+        SET project_path = ?
+      WHERE project_path IS NULL OR project_path = ''`,
+    [fallbackRoot]
+  );
+  if (backfill.affectedRows > 0) {
+    console.log(`[DB] Backfilled project_path for ${backfill.affectedRows} session(s) → ${fallbackRoot}`);
+  }
 
   // Drop and recreate messages table to add raw_message column cleanly.
   // All old data (without full tool context) is unusable anyway.

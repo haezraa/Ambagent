@@ -74,7 +74,12 @@ export async function executeTool(args, projectRoot) {
   }
 
   // ── 1. Resolve search root (project root or a validated sub-directory) ────
-  let searchRoot = projectRoot;
+  const rootCheck = validatePath('.', projectRoot);
+  if (!rootCheck.valid) {
+    return { error: `Invalid project workspace: ${rootCheck.error}`, files: [] };
+  }
+  const resolvedRoot = rootCheck.resolvedRoot;
+  let searchRoot = resolvedRoot;
 
   if (directory) {
     const { valid, resolvedPath, error: pathError } = validatePath(directory, projectRoot);
@@ -110,7 +115,7 @@ export async function executeTool(args, projectRoot) {
     // fast-glob already gives us paths relative to searchRoot;
     // we need them relative to projectRoot.
     const absolute = path.join(searchRoot, f);
-    return path.relative(projectRoot, absolute).replace(/\\/g, '/');
+    return path.relative(resolvedRoot, absolute).replace(/\\/g, '/');
   });
 
   return {

@@ -1,55 +1,281 @@
 import fetch from 'node-fetch';
+import crypto from 'crypto';
+import fs from 'fs';
+import { resolveRequestConfig } from '../config/llmConfig.js';
+import { resolveUploadPath } from '../config/uploads.js';
 
-const LLM_BASE_URL       = process.env.LLM_BASE_URL       || 'http://localhost:11434';
-const MODEL_NAME         = process.env.MODEL_NAME         || 'qwen2.5-coder:7b';
 const REQUEST_TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT_MS || '60000', 10);
 
+const VISION_HINT =
+  'Model aktif saat ini tidak mendukung analisis gambar. ' +
+  'Silakan ganti ke model Vision seperti Gemini 3.5 Flash atau GPT-4o-mini di pengaturan model atas.';
+
+// ── Error mapping ────────────────────────────────────────────────────────────
+
 /**
- * Send a chat-completion request to any OpenAI-compatible endpoint (e.g. Ollama).
- *
- * @param {object}  options
- * @param {Array}   options.messages  - Full conversation history.
- * @param {Array}   [options.tools]   - OpenAI tool-definition objects.
- * @param {boolean} [options.stream]  - Unused; kept for API symmetry.
- *
- * @returns {Promise<{ role: string, content: string|null, tool_calls?: Array }>}
+ * Turn provider/network failures into one clear sentence the UI can show.
+ * @returns {{ message: string, status: number|null, code: string }}
  */
-export async function callLLM({ messages, tools = [], stream = false }) {
-  const url = `${LLM_BASE_URL}/v1/chat/completions`;
+function friendlyError({ status, providerLabel, model, url, body, err, timeoutMs }) {
+  const label = providerLabel || 'provider';
+  const suffix = model ? ` (model: ${model})` : '';
+
+  if (err) {
+    const code = err.code || '';
+    const msg = String(err.message || '');
+
+    if (err.name === 'AbortError' || code === 'ETIMEDOUT') {
+      return {
+        message: `Timeout setelah ${timeoutMs || REQUEST_TIMEOUT_MS}ms — ${label} tidak merespons${suffix}.`,
+        status: null,
+        code: 'timeout',
+      };
+    }
+    if (
+      code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EHOSTUNREACH' ||
+      /ECONNREFUSED|ENOTFOUND|fetch failed|network/i.test(msg)
+    ) {
+      const local = /localhost|127\.0\.0\.1/.test(url || '');
+      return {
+        message: local
+          ? `Connection refused — server lokal di ${url} tidak aktif. Jalankan server provider (mis. \`ollama serve\`) atau ganti provider.`
+          : `Connection refused — tidak bisa menghubungi ${label} (${url}). Periksa koneksi internet.`,
+        status: null,
+        code: 'connection',
+      };
+    }
+    return { message: `Gagal menghubungi ${label}: ${msg}`, status: null, code: 'network' };
+  }
+
+  const snippet = (body || '').replace(/\s+/g, ' ').slice(0, 260);
+
+  // Some providers answer an invalid key with 400 instead of 401
+  // (Google: {"error":{"code":400,"message":"Please pass a valid API key"}}).
+  if ((status === 400 || status === 401 || status === 403) && /api[ _-]?key|unauthenticated|invalid.*(key|credential)|permission/i.test(snippet)) {
+    return {
+      message: `API Key tidak valid atau tidak punya akses ke ${label}${suffix}. Detail provider: ${snippet}`,
+      status, code: 'auth',
+    };
+  }
+
+  switch (status) {
+    case 400:
+      return {
+        message: `Permintaan ditolak ${label} (400)${suffix}. Kemungkinan nama model salah atau parameter tidak didukung. Detail provider: ${snippet || '(body kosong)'}`,
+        status, code: 'bad_request',
+      };
+    case 401:
+    case 403:
+      return {
+        message: `401 API Key tidak valid atau tidak punya akses ke ${label}${suffix}. Detail provider: ${snippet || '(body kosong)'}`,
+        status, code: 'auth',
+      };
+    case 402:
+      return {
+        message: `Kredit ${label} habis (402). Isi ulang saldo atau pakai model gratis.`,
+        status, code: 'payment',
+      };
+    case 404:
+      return {
+        message:
+          `404 dari ${label}${suffix}. ` +
+          (snippet
+            ? `Detail provider: ${snippet}`
+            : 'Respons provider KOSONG — biasanya path URL salah (mis. "/chat/completions" terduplikasi atau ada "/v1" setelah "/openai"), bukan nama model.'),
+        status, code: 'not_found',
+      };
+    case 408:
+    case 504:
+      return { message: `${label} timeout (${status})${suffix}. Coba lagi.`, status, code: 'timeout' };
+    case 429:
+      return {
+        message: `429 Rate limit / kuota gratis habis di ${label}${suffix}. Tunggu sebentar atau ganti model. Detail provider: ${snippet || '(body kosong)'}`,
+        status, code: 'rate_limit',
+      };
+    default:
+      if (status >= 500) {
+        return { message: `${label} sedang bermasalah (${status})${suffix}. Coba lagi nanti.`, status, code: 'server' };
+      }
+      return { message: `${label} mengembalikan HTTP ${status}${suffix}. ${snippet}`.trim(), status, code: 'http' };
+  }
+}
+
+// ── Response normalization (cross-provider) ──────────────────────────────────
+
+/** Providers sometimes name the replacement model in a deprecation message. */
+function extractSuggestedModel(body) {
+  const m = String(body || '').match(/use\s+(?:the\s+)?(?:model\s+)?(?:models\/)?([a-z0-9][\w.\-]*)/i);
+  return m ? m[1] : null;
+}
+
+/** Gemini/OpenRouter may return content as null or an array of parts. */
+function normalizeContent(content) {
+  if (content === null || content === undefined) return '';
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === 'string' ? part : part?.text || ''))
+      .join('');
+  }
+  return String(content);
+}
+
+/**
+ * Normalize tool_calls: some providers omit `id`/`index`, or send `arguments`
+ * as an already-parsed object. The agent loop always needs
+ * `{ id, type, function: { name, arguments: JSON string } }`.
+ */
+function normalizeToolCalls(toolCalls) {
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return undefined;
+
+  const normalized = [];
+  for (const call of toolCalls) {
+    if (!call || typeof call !== 'object') continue;
+
+    const fn = call.function || call.function_call || {};
+    const name = fn.name || call.name;
+    if (!name) continue;
+
+    let args = fn.arguments ?? call.arguments ?? call.parameters ?? {};
+    if (typeof args === 'string') {
+      try { args = JSON.parse(args); } catch { args = {}; }
+    }
+
+    normalized.push({
+      id  : call.id || `call_${crypto.randomUUID()}`,
+      type: 'function',
+      function: {
+        name,
+        arguments: JSON.stringify(args ?? {}),
+      },
+    });
+  }
+
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+// ── Payload / headers ────────────────────────────────────────────────────────
+
+/**
+ * Turn a stored user message with image metadata into multimodal content:
+ *   [{ type: 'text', text }, { type: 'image_url', image_url: { url: 'data:…' } }]
+ * Files are read from backend/uploads on the fly; a missing file is skipped
+ * instead of crashing the request.
+ */
+function buildContentWithImages(message) {
+  const parts = [];
+  const text = typeof message.content === 'string' ? message.content.trim() : '';
+  if (text) parts.push({ type: 'text', text });
+
+  for (const image of message.images) {
+    const absolute = resolveUploadPath(image?.url);
+    if (!absolute) continue;
+    try {
+      const buffer = fs.readFileSync(absolute);
+      if (buffer.length === 0) continue;
+      const mimeType = image.mimeType || 'image/png';
+      parts.push({
+        type: 'image_url',
+        image_url: { url: `data:${mimeType};base64,${buffer.toString('base64')}` },
+      });
+    } catch (_) {
+      // File deleted or unreadable — drop the image, keep the text.
+    }
+  }
+
+  const hasImage = parts.some((part) => part.type === 'image_url');
+  if (!hasImage) return { content: text, hasImage: false };
+
+  if (!parts.some((part) => part.type === 'text')) {
+    parts.unshift({ type: 'text', text: 'Analisis gambar ini.' });
+  }
+  return { content: parts, hasImage: true };
+}
+
+function buildPayload({ model, messages, tools }) {
+  let hadImages = false;
+
+  const normalizedMessages = messages.map((message) => {
+    if (!message || typeof message !== 'object') return message;
+
+    const { images, ...rest } = message;
+    if (message.role !== 'user' || !Array.isArray(images) || images.length === 0) {
+      return rest;
+    }
+
+    const { content, hasImage } = buildContentWithImages(message);
+    if (hasImage) hadImages = true;
+    return { ...rest, content };
+  });
 
   const payload = {
-    model: MODEL_NAME,
-    messages,
-    stream: false,       // agent loop always reads full response
-    temperature: 0.1,    // lower temp → less hallucination
+    model,
+    messages: normalizedMessages,
+    stream     : false,   // agent loop always reads the full response
+    temperature: 0.1,     // lower temp → less hallucination
   };
 
-  if (tools && tools.length > 0) {
+  // Never send an empty tools array — some providers reject it.
+  if (Array.isArray(tools) && tools.length > 0) {
     payload.tools = tools;
-    // 'auto' lets the model decide; keeps final-answer flow working.
-    // If the model ignores this and prints JSON anyway, agentLoop will recover.
     payload.tool_choice = 'auto';
   }
 
+  return { payload, hadImages };
+}
+
+function buildHeaders(config) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
+  return { ...headers, ...(config.extraHeaders || {}) };
+}
+
+// ── Main entry point ─────────────────────────────────────────────────────────
+
+/**
+ * Send a chat-completion request to the configured (or overridden) provider.
+ *
+ * @param {object}  options
+ * @param {Array}   options.messages   - Full conversation history.
+ * @param {Array}   [options.tools]    - [OI] tool-definition objects.
+ * @param {string}  [options.provider] - Provider id override (ollama|gemini|...).
+ * @param {string}  [options.model]    - Model override.
+ * @returns {Promise<{ role: string, content: string, tool_calls?: Array }>}
+ */
+export async function callLLM({ messages, tools = [], provider, model, stream = false }) {
+  const config = resolveRequestConfig({ providerId: provider, model });
+  if (!config.ok) {
+    const err = new Error(config.error);
+    err.status = config.status || 400;
+    err.code = 'config';
+    throw err;
+  }
+
+  const { payload, hadImages } = buildPayload({ model: config.model, messages, tools });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
+  console.log(`[LLM] POST ${config.url}`);
+
   let response;
   try {
-    response = await fetch(url, {
+    response = await fetch(config.url, {
       method : 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildHeaders(config),
       body   : JSON.stringify(payload),
       signal : controller.signal,
     });
   } catch (err) {
-    if (err.name === 'AbortError') {
-      throw new Error(
-        `LLM timed out after ${REQUEST_TIMEOUT_MS}ms. ` +
-        `Check that ${LLM_BASE_URL} is reachable.`
-      );
-    }
-    throw new Error(`Network error contacting LLM at ${url}: ${err.message}`);
+    const friendly = friendlyError({
+      err,
+      providerLabel: config.provider.label,
+      model: config.model,
+      url: config.url,
+    });
+    const error = new Error(friendly.message);
+    error.status = friendly.status;
+    error.code = friendly.code;
+    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -57,56 +283,271 @@ export async function callLLM({ messages, tools = [], stream = false }) {
   if (!response.ok) {
     let body = '';
     try { body = await response.text(); } catch (_) {}
-    throw new Error(
-      `LLM HTTP ${response.status} ${response.statusText}. ` +
-      `URL: ${url}. Body: ${body.slice(0, 300)}`
-    );
+    const friendly = friendlyError({
+      status: response.status,
+      providerLabel: config.provider.label,
+      model: config.model,
+      url: config.url,
+      body,
+    });
+
+    // A vision-less model (or a provider that can't take image parts) rejects
+    // the whole payload — turn that into an actionable message.
+    let message = friendly.message;
+    let code = friendly.code;
+    if (hadImages && [400, 404, 415, 422].includes(response.status)) {
+      const snippet = body.replace(/\s+/g, ' ').slice(0, 220);
+      const mentionsImage = /image|vision|modalit|multimodal|media|content.?type|unsupported|payload/i.test(snippet);
+      if (mentionsImage || response.status === 415 || response.status === 422) {
+        message = `${VISION_HINT} Detail provider: ${snippet || '(body kosong)'}`;
+        code = 'vision';
+      } else {
+        message = `${friendly.message} Catatan: pesan ini menyertakan gambar — ${VISION_HINT}`;
+      }
+    }
+
+    const error = new Error(message);
+    error.status = friendly.status;
+    error.code = code;
+    error.body = body.slice(0, 500);
+    throw error;
   }
 
   let data;
   try {
     data = await response.json();
   } catch (err) {
-    throw new Error(`Failed to parse LLM JSON response: ${err.message}`);
+    throw new Error(`${config.provider.label} mengembalikan respons yang bukan JSON: ${err.message}`);
   }
 
-  if (!data.choices || !Array.isArray(data.choices) || data.choices.length === 0) {
+  if (!Array.isArray(data.choices) || data.choices.length === 0) {
     throw new Error(
-      `Unexpected LLM response — "choices" missing or empty. ` +
-      `Response: ${JSON.stringify(data).slice(0, 300)}`
+      `${config.provider.label} mengembalikan respons tanpa "choices". Body: ${JSON.stringify(data).slice(0, 220)}`
     );
   }
 
-  const message = data.choices[0].message;
-  if (!message) throw new Error('LLM response choices[0].message is missing.');
+  const message = data.choices[0].message || {};
+  const content = normalizeContent(message.content);
+  const toolCalls = normalizeToolCalls(message.tool_calls);
 
-  // ── Normalize Ollama quirks ─────────────────────────────────────────────────
-  // Some Ollama builds return tool_calls: null instead of omitting the field.
-  if (message.tool_calls === null || (Array.isArray(message.tool_calls) && message.tool_calls.length === 0)) {
-    delete message.tool_calls;
-  }
-
-  // Some builds wrap tool args as an already-parsed object instead of a JSON string.
-  if (Array.isArray(message.tool_calls)) {
-    message.tool_calls = message.tool_calls.map((tc) => {
-      if (tc.function && typeof tc.function.arguments === 'object' && tc.function.arguments !== null) {
-        return {
-          ...tc,
-          function: {
-            ...tc.function,
-            arguments: JSON.stringify(tc.function.arguments),
-          },
-        };
-      }
-      return tc;
-    });
-  }
+  const normalized = { role: 'assistant', content };
+  if (toolCalls) normalized.tool_calls = toolCalls;
 
   console.log(
-    '[LLM] finish_reason:', data.choices[0].finish_reason,
-    '| tool_calls:', message.tool_calls?.length ?? 0,
-    '| content length:', message.content?.length ?? 0
+    `[LLM] ${config.providerId}/${config.model}`,
+    '| finish_reason:', data.choices[0].finish_reason,
+    '| tool_calls:', normalized.tool_calls?.length ?? 0,
+    '| content length:', content.length
   );
 
-  return message;
+  return normalized;
+}
+
+// ── Connection test (settings UI) ────────────────────────────────────────────
+
+/**
+ * Lightweight provider/key probe. Never throws — returns a result object.
+ *
+ * @returns {Promise<{ ok: boolean, provider?: string, model?: string, latencyMs?: number,
+ *                     reply?: string, error?: string, status?: number|null, code?: string }>}
+ */
+export async function testConnection({ provider, model, apiKey } = {}) {
+  const config = resolveRequestConfig({ providerId: provider, model, apiKey });
+  if (!config.ok) {
+    return {
+      ok: false,
+      provider: config.providerId || provider,
+      model: config.model || model,
+      error: config.error,
+      status: config.status || 400,
+      code: 'config',
+    };
+  }
+
+  const started = Date.now();
+  const controller = new AbortController();
+  const testTimeoutMs = Math.min(REQUEST_TIMEOUT_MS, 30000);
+  const timer = setTimeout(() => controller.abort(), testTimeoutMs);
+
+  try {
+    const response = await fetch(config.url, {
+      method : 'POST',
+      headers: buildHeaders(config),
+      body   : JSON.stringify({
+        model: config.model,
+        messages: [{ role: 'user', content: 'ping' }],
+        max_tokens: 8,
+        stream: false,
+        temperature: 0,
+      }),
+      signal : controller.signal,
+    });
+
+    const latencyMs = Date.now() - started;
+    const raw = await response.text();
+
+    if (!response.ok) {
+      const friendly = friendlyError({
+        status: response.status,
+        providerLabel: config.provider.label,
+        model: config.model,
+        url: config.url,
+        body: raw,
+      });
+      return {
+        ok: false,
+        provider: config.providerId,
+        model: config.model,
+        url: config.url,
+        modelsUrl: config.modelsUrl,
+        latencyMs,
+        error: friendly.message,
+        status: friendly.status,
+        code: friendly.code,
+        providerBody: raw.slice(0, 500),
+        suggestedModel: extractSuggestedModel(raw),
+      };
+    }
+
+    let reply = '';
+    try {
+      const data = JSON.parse(raw);
+      reply = normalizeContent(data.choices?.[0]?.message?.content).slice(0, 80);
+    } catch (_) { /* reply stays empty — connection itself succeeded */ }
+
+    return {
+      ok: true,
+      provider: config.providerId,
+      model: config.model,
+      url: config.url,
+      modelsUrl: config.modelsUrl,
+      latencyMs,
+      reply,
+    };
+  } catch (err) {
+    const friendly = friendlyError({
+      err,
+      providerLabel: config.provider.label,
+      model: config.model,
+      url: config.url,
+      timeoutMs: testTimeoutMs,
+    });
+    return {
+      ok: false,
+      provider: config.providerId,
+      model: config.model,
+      url: config.url,
+      latencyMs: Date.now() - started,
+      error: friendly.message,
+      status: friendly.status,
+      code: friendly.code,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ── Model discovery ──────────────────────────────────────────────────────────
+
+/**
+ * Ask the provider which models the current API key can actually use.
+ * GET <base>/models — Gemini's [OI] layer, [OI], OpenRouter, DeepSeek and
+ * Ollama all expose this sibling endpoint.
+ *
+ * @returns {Promise<{ ok: boolean, provider?: string, url?: string, models?: string[],
+ *                     error?: string, status?: number|null, code?: string, providerBody?: string }>}
+ */
+export async function listProviderModels({ provider, apiKey } = {}) {
+  const config = resolveRequestConfig({ providerId: provider, apiKey });
+  if (!config.ok) {
+    return {
+      ok: false,
+      provider: config.providerId || provider,
+      error: config.error,
+      status: config.status || 400,
+      code: 'config',
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+
+  try {
+    const response = await fetch(config.modelsUrl, {
+      method : 'GET',
+      headers: buildHeaders(config),
+      signal : controller.signal,
+    });
+
+    const raw = await response.text();
+
+    if (!response.ok) {
+      const friendly = friendlyError({
+        status: response.status,
+        providerLabel: config.provider.label,
+        model: '(daftar model)',
+        url: config.modelsUrl,
+        body: raw,
+      });
+      return {
+        ok: false,
+        provider: config.providerId,
+        url: config.modelsUrl,
+        error: friendly.message,
+        status: friendly.status,
+        code: friendly.code,
+        providerBody: raw.slice(0, 500),
+      };
+    }
+
+    let data;
+    try { data = JSON.parse(raw); } catch (err) {
+      return {
+        ok: false,
+        provider: config.providerId,
+        url: config.modelsUrl,
+        error: `Respons daftar model bukan JSON: ${err.message}`,
+        code: 'parse',
+        providerBody: raw.slice(0, 300),
+      };
+    }
+
+    // [OI]/OpenRouter/DeepSeek/Ollama → { data: [{ id }] }
+    // Gemini native shape        → { models: [{ name: "models/gemini-…" }] }
+    const list = Array.isArray(data.data) ? data.data
+      : Array.isArray(data.models) ? data.models
+      : [];
+
+    const models = [...new Set(
+      list
+        .filter((m) => {
+          if (!m || typeof m !== 'object') return false;
+          // Gemini native entries advertise which methods they support.
+          if (Array.isArray(m.supportedGenerationMethods)) {
+            return m.supportedGenerationMethods.includes('generateContent');
+          }
+          return true;
+        })
+        .map((m) => String(m.id || m.name || '').replace(/^models\//, '').trim())
+        .filter(Boolean)
+    )].sort((a, b) => a.localeCompare(b));
+
+    return { ok: true, provider: config.providerId, url: config.modelsUrl, models };
+  } catch (err) {
+    const friendly = friendlyError({
+      err,
+      providerLabel: config.provider.label,
+      url: config.modelsUrl,
+    });
+    return {
+      ok: false,
+      provider: config.providerId,
+      url: config.modelsUrl,
+      error: friendly.message,
+      status: friendly.status,
+      code: friendly.code,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }

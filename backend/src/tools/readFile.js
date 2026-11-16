@@ -77,7 +77,7 @@ export async function executeTool(args, projectRoot) {
   const { path: requestedPath, start_line, end_line } = args;
 
   // ── 1. Validate the requested path ──────────────────────────────────────
-  const { valid, resolvedPath, error: pathError } = validatePath(requestedPath, projectRoot);
+  const { valid, resolvedPath, resolvedRoot, error: pathError } = validatePath(requestedPath, projectRoot);
   if (!valid) {
     return { error: `Invalid path: ${pathError}` };
   }
@@ -129,6 +129,6 @@ export async function executeTool(args, projectRoot) {
     content       : content + truncationNote,
     totalLines,
     returnedLines,
-    path          : path.relative(projectRoot, resolvedPath).replace(/\\/g, '/'),
+    path          : path.relative(resolvedRoot, resolvedPath).replace(/\\/g, '/'),
   };
 }
