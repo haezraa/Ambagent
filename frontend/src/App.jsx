@@ -4,14 +4,14 @@ import ChatWindow from './components/ChatWindow.jsx';
 import { useSessions } from './hooks/useSessions.js';
 
 const S = {
-  app: { display: 'flex', height: '100vh', backgroundColor: 'var(--navy)', overflow: 'hidden' },
+  app: { display: 'flex', height: '100vh', backgroundColor: 'var(--bg-primary)', overflow: 'hidden' },
   main: { flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden' },
 };
 
 export default function App() {
   const {
     sessions, activeId, setActiveId,
-    fetchSessions, createSession, renameSession, deleteSession, updateWorkspace,
+    fetchSessions, renameSession, setPinned, deleteSession, updateWorkspace,
   } = useSessions();
 
   // Load sessions on mount
@@ -19,11 +19,10 @@ export default function App() {
 
   const activeSession = sessions.find((s) => s.id === activeId) || null;
 
-  // Create new chat session
-  const handleNewChat = useCallback(async () => {
-    const session = await createSession('New Chat');
-    if (session) setActiveId(session.id);
-  }, [createSession, setActiveId]);
+  // New chat is a local draft: no DB row until the first message is sent.
+  const handleNewChat = useCallback(() => {
+    setActiveId(null);
+  }, [setActiveId]);
 
   // Select existing session
   const handleSelectSession = useCallback((id) => {
@@ -48,11 +47,12 @@ export default function App() {
         activeId={activeId}
         onNewChat={handleNewChat}
         onSelectSession={handleSelectSession}
+        onRenameSession={renameSession}
+        onTogglePin={setPinned}
         onDeleteSession={handleDeleteSession}
       />
       <main style={S.main}>
         <ChatWindow
-          key={activeId ?? 'no-session'}
           sessionId={activeId}
           sessionTitle={activeSession?.title}
           projectPath={activeSession?.project_path || null}

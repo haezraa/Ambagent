@@ -8,9 +8,11 @@ import {
   getSession,
   listSessions,
   updateSessionTitle,
+  updateSessionPinned,
   deleteSession,
   saveRawMessage,
   getHistory,
+  getUiHistory,
 } from '../db/queries.js';
 
 export const chatRouter = express.Router();
@@ -41,13 +43,35 @@ chatRouter.post('/sessions', async (req, res) => {
   }
 });
 
-/** PATCH /api/sessions/:id — rename a session */
+/** PATCH /api/sessions/:id — rename and/or pin a session */
 chatRouter.patch('/sessions/:id', async (req, res) => {
   try {
-    const { title } = req.body;
-    if (!title) return res.status(400).json({ error: 'title is required.' });
-    await updateSessionTitle(req.params.id, title);
-    res.json({ ok: true });
+    const { title, is_pinned: isPinned } = req.body || {};
+
+    if (title === undefined && isPinned === undefined) {
+      return res.status(400).json({ error: 'title or is_pinned is required.' });
+    }
+    if (title !== undefined) {
+      if (typeof title !== 'string' || !title.trim()) {
+        return res.status(400).json({ error: 'title must be a non-empty string.' });
+      }
+      await updateSessionTitle(req.params.id, title.trim());
+    }
+    if (isPinned !== undefined) {
+      if (typeof isPinned !== 'boolean') {
+        return res.status(400).json({ error: 'is_pinned must be a boolean.' });
+      }
+      await updateSessionPinned(req.params.id, isPinned);
+    }
+
+    const session = await getSession(req.params.id);
+    if (!session) return res.status(404).json({ error: 'Session not found.' });
+    res.json({
+      id: session.id,
+      title: session.title,
+      project_path: session.project_path,
+      is_pinned: Boolean(session.is_pinned),
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -63,10 +87,10 @@ chatRouter.delete('/sessions/:id', async (req, res) => {
   }
 });
 
-/** GET /api/sessions/:id/messages — fetch message history */
+/** GET /api/sessions/:id/messages — message history shaped for the UI */
 chatRouter.get('/sessions/:id/messages', async (req, res) => {
   try {
-    const history = await getHistory(req.params.id);
+    const history = await getUiHistory(req.params.id);
     res.json(history);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -159,10 +183,22 @@ chatRouter.post('/chat', async (req, res) => {
   let sessionRecord = null;
   try {
     if (!sessionId) {
-      const session = await createSession();
+      // A workspace chosen while the chat was still a draft arrives with the
+      // first message — apply it to the session we are about to create.
+      const requestedPath = typeof req.body?.projectPath === 'string' ? req.body.projectPath.trim() : '';
+      let initialPath = defaultProjectRoot();
+      if (requestedPath) {
+        const check = resolveExistingDirectory(requestedPath);
+        if (check.valid) {
+          initialPath = check.resolved;
+        } else {
+          console.warn(`[Chat] Ignoring draft workspace (${check.error}) — using ${initialPath}`);
+        }
+      }
+      const session = await createSession('New Chat', initialPath);
       sessionId = session.id;
       sessionRecord = session;
-      emit('session_created', { sessionId });
+      emit('session_created', { sessionId, projectPath: initialPath });
     } else {
       const existing = await getSession(sessionId);
       if (!existing) {
@@ -234,7 +270,14 @@ chatRouter.post('/chat', async (req, res) => {
     });
   } catch (err) {
     console.error('[Chat] Agent loop error:', err);
-    emit('error', { message: err.message || 'An unexpected error occurred.' });
+    const errorText = err.message || 'An unexpected error occurred.';
+    // Persist so the error survives Ctrl+R instead of leaving the turn unanswered.
+    try {
+      await saveRawMessage(sessionId, { role: 'assistant', content: errorText, isError: true });
+    } catch (dbErr) {
+      console.warn('[Chat] Could not save error message to DB:', dbErr.message);
+    }
+    emit('error', { message: errorText });
   }
 
   if (!res.writableEnded) res.end();

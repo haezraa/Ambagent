@@ -6,28 +6,29 @@
 }
 
 :root {
-  /* Brand palette */
-  --navy:        #14123d;
-  --navy-light:  #1e1b52;   /* slightly lighter for hover/card */
-  --navy-dark:   #0d0b28;   /* darker for depth */
-  --cream:       #f4ede0;
-  --cream-muted: #c8bfb0;   /* subdued cream for muted text */
-  --coral:       #ff6b5b;
-  --coral-dark:  #e05548;   /* pressed state */
+  /* Dark monochrome palette */
+  --bg-primary:  #141416;   /* main chat area */
+  --bg-sidebar:  #0e0e10;   /* sidebar */
+  --bg-card:     #222225;   /* cards, modals */
+  --bg-input:    #242428;   /* input / textarea surface */
+  --bg-elevated: #2a2a2e;   /* bubbles, raised surfaces */
 
-  /* Semantic aliases */
-  --bg-primary:   var(--navy);
-  --bg-sidebar:   var(--navy-dark);
-  --bg-card:      var(--navy-light);
-  --bg-input:     #221f4a;
-  --border:       rgba(244, 237, 224, 0.12);
-  --text-primary: var(--cream);
-  --text-muted:   var(--cream-muted);
-  --accent:       var(--coral);
-  --accent-dark:  var(--coral-dark);
+  --border:      rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
 
-  --font-stack: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
-                Oxygen, Ubuntu, 'Helvetica Neue', sans-serif;
+  --text-primary: #f4f4f5;
+  --text-muted:   #9ca3af;
+  --text-dim:     #71717a;
+
+  --accent:      #ffffff;   /* primary action = white */
+  --accent-dark: #d4d4d8;   /* pressed state */
+  --on-accent:   #111113;   /* text/icon on a white button */
+
+  --danger:      #ef4444;
+  --success:     var(--success);
+
+  --font-stack: 'Inter', system-ui, -apple-system, BlinkMacSystemFont,
+                'Segoe UI', sans-serif;
   --font-mono:  'Fira Code', 'Cascadia Code', Consolas, monospace;
 }
 
@@ -49,7 +50,7 @@ body {
 ::-webkit-scrollbar { width: 5px; height: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: var(--cream-muted); }
+::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
 
 /* ── Animations ─────────────────────────────────────────────────────────── */
 @keyframes blink {
@@ -81,7 +82,7 @@ body {
 .blinking-cursor {
   display: inline-block;
   animation: blink 1s step-start infinite;
-  color: var(--coral);
+  color: var(--accent);
   font-weight: bold;
   margin-left: 1px;
 }
@@ -91,7 +92,7 @@ body {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--cream-muted);
+  background: var(--text-muted);
   margin: 0 2px;
   animation: bounce 1.4s ease-in-out infinite;
 }
@@ -107,7 +108,7 @@ body {
   margin: 0.8em 0 0.4em;
   font-weight: 600;
   line-height: 1.4;
-  color: var(--cream);
+  color: var(--text-primary);
 }
 .markdown-body p  { margin: 0.5em 0; }
 .markdown-body ul, .markdown-body ol { margin: 0.5em 0; padding-left: 1.5em; }
@@ -119,7 +120,7 @@ body {
   margin: 0.5em 0;
 }
 .markdown-body code:not(pre code) {
-  background: rgba(244, 237, 224, 0.08);
+  background: rgba(255, 255, 255, 0.08);
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 1px 5px;
@@ -143,7 +144,7 @@ body {
   padding: 6px 12px;
 }
 .markdown-body th { background: var(--bg-input); font-weight: 600; }
-.markdown-body a  { color: var(--coral); text-decoration: none; }
+.markdown-body a  { color: var(--accent); text-decoration: none; }
 .markdown-body a:hover { text-decoration: underline; }
 .markdown-body hr { border: none; border-top: 1px solid var(--border); margin: 1em 0; }
 
@@ -156,7 +157,7 @@ body {
   line-height: 1.5;
 }
 .diff-table td { padding: 1px 8px; white-space: pre-wrap; word-break: break-all; }
-.diff-line-added   { background: rgba(63, 185, 80, 0.15); color: #3fb950; }
-.diff-line-removed { background: rgba(255, 107, 91, 0.15); color: var(--coral); }
-.diff-line-context { color: var(--cream-muted); }
-.diff-gutter { width: 32px; text-align: right; color: var(--cream-muted); opacity: 0.5; user-select: none; padding-right: 10px; }
+.diff-line-added   { background: rgba(63, 185, 80, 0.15); color: var(--success); }
+.diff-line-removed { background: rgba(239, 68, 68, 0.15); color: var(--danger); }
+.diff-line-context { color: var(--text-muted); }
+.diff-gutter { width: 32px; text-align: right; color: var(--text-muted); opacity: 0.5; user-select: none; padding-right: 10px; }

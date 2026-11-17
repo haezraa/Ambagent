@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { validatePath } from '../guardrails/enforcer.js';
+import { buildLineDiff } from '../utils/diff.js';
 
 export const toolDefinition = {
   type: 'function',
@@ -32,6 +33,16 @@ export async function executeTool(args, projectRoot) {
   const { valid, resolvedPath, resolvedRoot, error: pathError } = validatePath(requestedPath, projectRoot);
   if (!valid) return { error: `Invalid path: ${pathError}` };
 
+  // Snapshot the previous content so the UI can show a real diff.
+  let previous = null;
+  let existed = false;
+  try {
+    previous = await fs.promises.readFile(resolvedPath, 'utf8');
+    existed = true;
+  } catch (_) {
+    previous = null;   // new file
+  }
+
   try {
     await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
     await fs.promises.writeFile(resolvedPath, content, 'utf8');
@@ -39,9 +50,21 @@ export async function executeTool(args, projectRoot) {
     return { error: `Failed to write file: ${err.message}` };
   }
 
+  const relPath = path.relative(resolvedRoot, resolvedPath).replace(/\\/g, '/');
+  const { addedLines, removedLines, diffLines, truncated } = buildLineDiff(existed ? previous : '', content);
+
   return {
     success: true,
-    path: path.relative(resolvedRoot, resolvedPath).replace(/\\/g, '/'),
+    path: relPath,
     bytesWritten: Buffer.byteLength(content, 'utf8'),
+    diff: {
+      filePath: relPath,
+      fileName: path.basename(resolvedPath),
+      addedLines,
+      removedLines,
+      diffLines,
+      truncated,
+      created: !existed,
+    },
   };
 }

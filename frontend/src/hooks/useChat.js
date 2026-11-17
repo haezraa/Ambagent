@@ -32,6 +32,11 @@ export function useChat({ sessionId, onSessionCreated }) {
   // issues with isLoading inside sendMessage's dependency array.
   const isLoadingRef = useRef(false);
 
+  // Session ID created by the stream we are currently running. When App adopts
+  // it (session_created → activeSessionId), ChatWindow must NOT reload history:
+  // that would wipe the in-flight optimistic messages.
+  const selfCreatedSessionRef = useRef(null);
+
   const setLoading = (v) => {
     isLoadingRef.current = v;
     setIsLoading(v);
@@ -43,26 +48,44 @@ export function useChat({ sessionId, onSessionCreated }) {
 
   const loadHistory = useCallback(async (sid) => {
     if (!sid) return;
+    // A stream is writing these messages right now — reloading would drop them.
+    if (isLoadingRef.current) return;
     try {
       const r = await fetch(`/api/sessions/${sid}/messages`);
       const history = await r.json();
-      const mapped = history
-        .filter((m) => m.role === 'user' || m.role === 'assistant')
-        .map((m) => ({
-          id: String(m.id ?? Math.random()),
-          role: m.role,
-          content: m.content,
-          images: Array.isArray(m.images) ? m.images : [],
-          status: 'complete',
-          toolTrace: [],
-        }));
+      if (!Array.isArray(history)) return;
+      if (isLoadingRef.current) return;   // stream started while we were fetching
+      const mapped = history.map((m) => ({
+        id: String(m.id ?? Math.random()),
+        role: m.role,
+        content: m.content ?? '',
+        images: Array.isArray(m.images) ? m.images : [],
+        status: m.isError ? 'error' : 'complete',
+        // Intermediate tool steps are folded into this bubble by the backend.
+        toolTrace: Array.isArray(m.toolCalls)
+          ? m.toolCalls.map((c) => ({ type: 'tool_call', tool: c.name, args: c.args }))
+          : [],
+        diffs: Array.isArray(m.diffs) ? m.diffs : [],
+      }));
       setMessages(mapped);
     } catch (err) {
       console.error('[useChat] loadHistory error:', err);
     }
   }, []);
 
-  const sendMessage = useCallback(async (text, images = []) => {
+  /**
+   * True when `sid` was just created by the in-flight stream. Consumes the flag,
+   * so the caller knows to keep the live messages instead of loading history.
+   */
+  const shouldSkipHistoryLoad = useCallback((sid) => {
+    if (sid && selfCreatedSessionRef.current === sid) {
+      selfCreatedSessionRef.current = null;
+      return true;
+    }
+    return false;
+  }, []);
+
+  const sendMessage = useCallback(async (text, images = [], draftProjectPath = null) => {
     const trimmed = text.trim();
     // Use ref instead of state to avoid stale closure blocking second sends
     if ((!trimmed && images.length === 0) || isLoadingRef.current) return;
@@ -92,6 +115,8 @@ export function useChat({ sessionId, onSessionCreated }) {
           sessionId,
           message: trimmed,
           ...(images.length > 0 ? { images } : {}),
+          // Draft chat: the workspace picked before the first message.
+          ...(!sessionId && draftProjectPath ? { projectPath: draftProjectPath } : {}),
         }),
       });
 
@@ -115,6 +140,9 @@ export function useChat({ sessionId, onSessionCreated }) {
           const msgId = assistantId;
           switch (event) {
             case 'session_created':
+              // Mark it as ours so the resulting sessionId change doesn't
+              // trigger a history reload that would wipe this live stream.
+              selfCreatedSessionRef.current = data.sessionId;
               if (onSessionCreated) onSessionCreated(data.sessionId);
               break;
 
@@ -133,13 +161,17 @@ export function useChat({ sessionId, onSessionCreated }) {
               break;
 
             case 'tool_result':
-              updateMessage(msgId, (msg) => ({
-                ...msg,
-                toolTrace: [...msg.toolTrace, {
-                  type: 'tool_result', tool: data.tool,
-                  result: data.result, error: data.error,
-                }],
-              }));
+              updateMessage(msgId, (msg) => {
+                const fileDiff = data.result?.diff;
+                return {
+                  ...msg,
+                  toolTrace: [...msg.toolTrace, {
+                    type: 'tool_result', tool: data.tool,
+                    result: data.result, error: data.error,
+                  }],
+                  ...(fileDiff ? { diffs: [...(msg.diffs || []), fileDiff] } : {}),
+                };
+              });
               break;
 
             case 'approval_required':
@@ -244,6 +276,6 @@ export function useChat({ sessionId, onSessionCreated }) {
 
   return {
     messages, isLoading, pendingApproval,
-    sendMessage, approveAction, loadHistory, setMessages,
+    sendMessage, approveAction, loadHistory, shouldSkipHistoryLoad, setMessages,
   };
 }

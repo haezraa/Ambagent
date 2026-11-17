@@ -35,17 +35,40 @@ export function useSessions() {
   }, []);
 
   const renameSession = useCallback(async (id, title) => {
+    const clean = String(title || '').trim();
+    if (!clean) return;
     try {
-      await fetch(`${API}/sessions/${id}`, {
+      const r = await fetch(`${API}/sessions/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title }),
+        body: JSON.stringify({ title: clean }),
       });
-      setSessions((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, title } : s))
-      );
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title: clean } : s)));
     } catch (err) {
       console.error('[useSessions] rename error:', err);
+    }
+  }, []);
+
+  /** Pin / unpin a session. Pinned sessions sort above the history list. */
+  const setPinned = useCallback(async (id, isPinned) => {
+    try {
+      const r = await fetch(`${API}/sessions/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_pinned: isPinned }),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      setSessions((prev) => {
+        const next = prev.map((s) => (s.id === id ? { ...s, is_pinned: isPinned } : s));
+        // Keep the list ordered the way the backend returns it.
+        return next.sort((a, b) => {
+          if (Boolean(a.is_pinned) !== Boolean(b.is_pinned)) return a.is_pinned ? -1 : 1;
+          return new Date(b.updated_at || 0) - new Date(a.updated_at || 0);
+        });
+      });
+    } catch (err) {
+      console.error('[useSessions] setPinned error:', err);
     }
   }, []);
 
@@ -87,6 +110,6 @@ export function useSessions() {
   return {
     sessions, activeId, loading,
     setActiveId, setLoading,
-    fetchSessions, createSession, renameSession, deleteSession, updateWorkspace,
+    fetchSessions, createSession, renameSession, setPinned, deleteSession, updateWorkspace,
   };
 }

@@ -60,7 +60,7 @@ const S = {
     padding: '20px', animation: 'backdropFadeIn 0.2s ease-out',
   },
   card: {
-    background: 'var(--navy-light)', border: '1px solid var(--border)', borderRadius: '16px',
+    background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: '16px',
     padding: '22px 24px', maxWidth: '600px', width: '100%', maxHeight: '88vh',
     display: 'flex', flexDirection: 'column', boxShadow: '0 20px 60px rgba(0,0,0,0.6)',
     animation: 'cardSlideIn 0.25s ease-out',
@@ -68,21 +68,21 @@ const S = {
   headerRow: { display: 'flex', alignItems: 'flex-start', gap: '12px', marginBottom: '14px' },
   headerIcon: {
     width: '34px', height: '34px', borderRadius: '10px', flexShrink: 0,
-    background: 'rgba(255,107,91,0.15)', color: 'var(--coral)',
+    background: 'rgba(255,255,255,0.07)', color: 'var(--text-primary)',
     display: 'flex', alignItems: 'center', justifyContent: 'center',
   },
   titleBlock: { flex: 1, minWidth: 0 },
-  title: { fontSize: '15.5px', fontWeight: 700, color: 'var(--cream)', lineHeight: 1.3 },
-  subtitle: { fontSize: '12px', color: 'var(--cream-muted)', marginTop: '3px' },
+  title: { fontSize: '15.5px', fontWeight: 700, color: 'var(--text-primary)', lineHeight: 1.3 },
+  subtitle: { fontSize: '12px', color: 'var(--text-muted)', marginTop: '3px' },
   closeBtn: {
-    background: 'transparent', border: 'none', color: 'var(--cream-muted)', cursor: 'pointer',
+    background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer',
     padding: '4px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center',
   },
   divider: { border: 'none', borderTop: '1px solid var(--border)', margin: '0 0 14px' },
   body: { overflowY: 'auto', paddingRight: '2px' },
   label: {
     fontSize: '11px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.08em',
-    color: 'var(--cream-muted)', marginBottom: '7px', marginTop: '14px',
+    color: 'var(--text-muted)', marginBottom: '7px', marginTop: '14px',
   },
   providerGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' },
   providerBtn: {
@@ -90,26 +90,26 @@ const S = {
     background: 'rgba(0,0,0,0.22)', border: '1px solid var(--border)', borderRadius: '10px',
     padding: '9px 11px', cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left',
   },
-  providerLabel: { fontSize: '12.5px', fontWeight: 600, color: 'var(--cream)' },
-  providerMeta: { fontSize: '10.5px', color: 'var(--cream-muted)' },
+  providerLabel: { fontSize: '12.5px', fontWeight: 600, color: 'var(--text-primary)' },
+  providerMeta: { fontSize: '10.5px', color: 'var(--text-muted)' },
   row: { display: 'flex', gap: '8px' },
   input: {
     flex: 1, minWidth: 0, background: 'rgba(0,0,0,0.35)', border: '1px solid var(--border)',
-    borderRadius: '8px', padding: '9px 12px', color: 'var(--cream)',
+    borderRadius: '8px', padding: '9px 12px', color: 'var(--text-primary)',
     fontFamily: 'var(--font-mono)', fontSize: '12.5px', outline: 'none',
   },
   select: {
     flex: 1, minWidth: 0, background: 'rgba(0,0,0,0.35)', border: '1px solid var(--border)',
-    borderRadius: '8px', padding: '9px 12px', color: 'var(--cream)',
+    borderRadius: '8px', padding: '9px 12px', color: 'var(--text-primary)',
     fontFamily: 'inherit', fontSize: '12.5px', outline: 'none', cursor: 'pointer',
   },
   keyWrap: { position: 'relative', display: 'flex', flex: 1, minWidth: 0 },
   eyeBtn: {
     position: 'absolute', right: '6px', top: '50%', transform: 'translateY(-50%)',
-    background: 'transparent', border: 'none', color: 'var(--cream-muted)',
+    background: 'transparent', border: 'none', color: 'var(--text-muted)',
     cursor: 'pointer', padding: '4px', display: 'flex', alignItems: 'center',
   },
-  hint: { fontSize: '11.5px', color: 'var(--cream-muted)', marginTop: '6px', lineHeight: 1.5 },
+  hint: { fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '6px', lineHeight: 1.5 },
   testBox: {
     marginTop: '12px', borderRadius: '8px', padding: '9px 12px', fontSize: '12.5px',
     lineHeight: 1.55, wordBreak: 'break-word',
@@ -119,7 +119,7 @@ const S = {
     paddingTop: '14px', borderTop: '1px solid var(--border)',
   },
   footerInfo: {
-    flex: 1, minWidth: 0, fontSize: '11.5px', color: 'var(--cream-muted)',
+    flex: 1, minWidth: 0, fontSize: '11.5px', color: 'var(--text-muted)',
     whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
   },
   btnBase: {
@@ -127,20 +127,20 @@ const S = {
     borderRadius: '8px', padding: '9px 16px', fontSize: '13px', fontWeight: 600,
     cursor: 'pointer', fontFamily: 'inherit', border: '1px solid transparent', flexShrink: 0,
   },
-  btnGhost: { background: 'transparent', border: '1px solid var(--border)', color: 'var(--cream)' },
-  btnPrimary: { background: 'var(--coral)', border: '1px solid var(--coral)', color: '#1a0d0b' },
+  btnGhost: { background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-primary)' },
+  btnPrimary: { background: 'var(--accent)', border: '1px solid var(--accent)', color: 'var(--on-accent)' },
   btnDisabled: { opacity: 0.45, cursor: 'not-allowed' },
   smallBtn: {
     background: 'transparent', border: '1px solid var(--border)', borderRadius: '8px',
-    padding: '9px 12px', color: 'var(--cream-muted)', fontSize: '12px', fontWeight: 600,
+    padding: '9px 12px', color: 'var(--text-muted)', fontSize: '12px', fontWeight: 600,
     cursor: 'pointer', fontFamily: 'inherit', flexShrink: 0, display: 'flex',
     alignItems: 'center', gap: '5px',
   },
   urlLine: {
-    fontFamily: 'var(--font-mono)', fontSize: '10.5px', color: 'var(--cream-muted)',
+    fontFamily: 'var(--font-mono)', fontSize: '10.5px', color: 'var(--text-muted)',
     opacity: 0.75, marginTop: '4px', wordBreak: 'break-all',
   },
-  loading: { padding: '30px 10px', textAlign: 'center', fontSize: '13px', color: 'var(--cream-muted)' },
+  loading: { padding: '30px 10px', textAlign: 'center', fontSize: '13px', color: 'var(--text-muted)' },
 };
 
 const CUSTOM = '__custom__';
@@ -319,7 +319,7 @@ export default function ModelModal({ onClose, onSaved }) {
         </div>
         <hr style={S.divider} />
 
-        {loadError && <div style={{ ...S.testBox, background: 'rgba(255,107,91,0.09)', border: '1px solid rgba(255,107,91,0.35)', color: 'var(--coral)' }}>
+        {loadError && <div style={{ ...S.testBox, background: 'rgba(239,68,68,0.09)', border: '1px solid rgba(239,68,68,0.35)', color: 'var(--danger)' }}>
           Gagal memuat pengaturan: {loadError}
         </div>}
 
@@ -338,8 +338,8 @@ export default function ModelModal({ onClose, onSaved }) {
                     onClick={() => selectProvider(p.id)}
                     style={{
                       ...S.providerBtn,
-                      borderColor: active ? 'var(--coral)' : 'var(--border)',
-                      background: active ? 'rgba(255,107,91,0.10)' : 'rgba(0,0,0,0.22)',
+                      borderColor: active ? 'var(--accent)' : 'var(--border)',
+                      background: active ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.22)',
                     }}
                   >
                     <span style={S.providerLabel}>{p.label}</span>
@@ -361,9 +361,9 @@ export default function ModelModal({ onClose, onSaved }) {
                 onChange={(e) => handleModelSelect(e.target.value)}
               >
                 {modelOptions.map((m) => (
-                  <option key={m} value={m} style={{ background: 'var(--navy-light)' }}>{m}</option>
+                  <option key={m} value={m} style={{ background: 'var(--bg-card)' }}>{m}</option>
                 ))}
-                <option value={CUSTOM} style={{ background: 'var(--navy-light)' }}>Custom model…</option>
+                <option value={CUSTOM} style={{ background: 'var(--bg-card)' }}>Custom model…</option>
               </select>
               <button
                 style={{ ...S.smallBtn, ...(loadingModels ? S.btnDisabled : {}) }}
@@ -428,9 +428,9 @@ export default function ModelModal({ onClose, onSaved }) {
               <div
                 style={{
                   ...S.testBox,
-                  background: testResult.ok ? 'rgba(63,185,80,0.10)' : 'rgba(255,107,91,0.09)',
-                  border: `1px solid ${testResult.ok ? 'rgba(63,185,80,0.4)' : 'rgba(255,107,91,0.35)'}`,
-                  color: testResult.ok ? '#7ee787' : 'var(--coral)',
+                  background: testResult.ok ? 'rgba(63,185,80,0.10)' : 'rgba(239,68,68,0.09)',
+                  border: `1px solid ${testResult.ok ? 'rgba(63,185,80,0.4)' : 'rgba(239,68,68,0.35)'}`,
+                  color: testResult.ok ? 'var(--success)' : 'var(--danger)',
                 }}
               >
                 {testResult.ok
@@ -439,7 +439,7 @@ export default function ModelModal({ onClose, onSaved }) {
                 {testResult.url && <div style={S.urlLine}>URL: {testResult.url}</div>}
                 {!testResult.ok && testResult.suggestedModel && (
                   <button
-                    style={{ ...S.smallBtn, marginTop: '8px', color: 'var(--cream)' }}
+                    style={{ ...S.smallBtn, marginTop: '8px', color: 'var(--text-primary)' }}
                     onClick={() => {
                       setModel(testResult.suggestedModel);
                       setCustom(!(provider?.models || []).includes(testResult.suggestedModel));
@@ -454,7 +454,7 @@ export default function ModelModal({ onClose, onSaved }) {
             )}
 
             {error && (
-              <div style={{ ...S.testBox, background: 'rgba(255,107,91,0.09)', border: '1px solid rgba(255,107,91,0.35)', color: 'var(--coral)' }}>
+              <div style={{ ...S.testBox, background: 'rgba(239,68,68,0.09)', border: '1px solid rgba(239,68,68,0.35)', color: 'var(--danger)' }}>
                 {error}
               </div>
             )}

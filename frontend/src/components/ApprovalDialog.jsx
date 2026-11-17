@@ -3,7 +3,7 @@ import { diffLines } from 'diff';
 
 // ── Icons (SVG standar) ───────────────────────────────────────────────────────
 const IconWarning = () => (
-  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--coral)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
     <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
   </svg>
@@ -80,7 +80,7 @@ const S = {
     animation: 'backdropFadeIn 0.2s ease-out',
   },
   card: {
-    background: 'var(--navy-light)',
+    background: 'var(--bg-card)',
     border: '1px solid var(--border)',
     borderRadius: '16px',
     padding: '24px 28px',
@@ -98,8 +98,8 @@ const S = {
     marginBottom: '16px',
   },
   titleBlock: { flex: 1 },
-  title: { fontSize: '16px', fontWeight: 700, color: 'var(--coral)', lineHeight: 1.3 },
-  subtitle: { fontSize: '12px', color: 'var(--cream-muted)', marginTop: '3px' },
+  title: { fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)', lineHeight: 1.3 },
+  subtitle: { fontSize: '12px', color: 'var(--text-muted)', marginTop: '3px' },
   divider: { border: 'none', borderTop: '1px solid var(--border)', margin: '0 0 16px' },
   label: {
     display: 'flex',
@@ -109,28 +109,28 @@ const S = {
     fontWeight: 600,
     textTransform: 'uppercase',
     letterSpacing: '0.08em',
-    color: 'var(--cream-muted)',
+    color: 'var(--text-muted)',
     marginBottom: '8px',
   },
   terminalBox: {
     background: 'rgba(0,0,0,0.35)',
     border: '1px solid var(--border)',
-    borderLeft: '3px solid var(--coral)',
+    borderLeft: '3px solid var(--border-strong)',
     borderRadius: '8px',
     padding: '10px 14px',
     fontFamily: 'var(--font-mono)',
     fontSize: '13px',
-    color: 'var(--cream)',
+    color: 'var(--text-primary)',
     wordBreak: 'break-all',
     marginBottom: '16px',
   },
   descBox: {
-    background: 'rgba(255,107,91,0.07)',
-    border: '1px solid rgba(255,107,91,0.2)',
+    background: 'rgba(239,68,68,0.07)',
+    border: '1px solid rgba(239,68,68,0.2)',
     borderRadius: '8px',
     padding: '10px 14px',
     fontSize: '13.5px',
-    color: 'var(--cream)',
+    color: 'var(--text-primary)',
     lineHeight: 1.6,
     marginBottom: '16px',
     wordBreak: 'break-word',
@@ -151,15 +151,15 @@ const S = {
     justifyContent: 'center',
     gap: '6px',
   },
-  btnApprove: { background: 'var(--coral)', color: '#fff' },
-  btnReject:  { background: 'rgba(244,237,224,0.1)', color: 'var(--cream)', border: '1px solid var(--border)' },
+  btnApprove: { background: 'var(--accent)', color: 'var(--on-accent)' },
+  btnReject:  { background: 'rgba(255,255,255,0.1)', color: 'var(--text-primary)', border: '1px solid var(--border)' },
   footer: {
     marginTop: '14px',
     fontSize: '11.5px',
-    color: 'var(--cream-muted)',
+    color: 'var(--text-muted)',
     lineHeight: 1.6,
     padding: '8px 12px',
-    background: 'rgba(244,237,224,0.04)',
+    background: 'rgba(255,255,255,0.04)',
     borderRadius: '6px',
     borderLeft: '3px solid var(--border)',
   },
@@ -268,19 +268,19 @@ export default function ApprovalDialog({ approval, onApprove, onReject }) {
         {/* Delete warning */}
         {isDelete && (
           <div style={{
-            background: 'rgba(255,107,91,0.12)',
-            border: '2px solid var(--coral)',
+            background: 'rgba(239,68,68,0.12)',
+            border: '2px solid var(--accent)',
             borderRadius: '10px',
             padding: '16px 20px',
             marginBottom: '16px',
           }}>
-            <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--coral)', marginBottom: '10px' }}>
+            <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--accent)', marginBottom: '10px' }}>
               ⚠️ PERINGATAN: File ini akan dihapus secara permanen. Anda yakin?
             </div>
             <div style={{
               fontFamily: 'var(--font-mono)',
               fontSize: '13px',
-              color: 'var(--cream)',
+              color: 'var(--text-primary)',
               background: 'rgba(0,0,0,0.3)',
               padding: '8px 12px',
               borderRadius: '6px',

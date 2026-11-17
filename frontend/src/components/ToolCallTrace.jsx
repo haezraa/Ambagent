@@ -8,7 +8,7 @@ const S = {
     borderRadius: '6px',
     padding: '4px 10px',
     fontSize: '12px',
-    color: 'var(--cream-muted)',
+    color: 'var(--text-muted)',
     cursor: 'pointer',
     display: 'flex',
     alignItems: 'center',
@@ -19,7 +19,7 @@ const S = {
   },
   steps: { display: 'flex', flexDirection: 'column', gap: '4px', paddingBottom: '4px' },
   card: {
-    background: 'rgba(13,11,40,0.7)',
+    background: 'rgba(20,20,22,0.7)',
     border: '1px solid var(--border)',
     borderRadius: '8px',
     padding: '8px 12px',
@@ -28,13 +28,13 @@ const S = {
   },
   row: { display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '2px', fontWeight: 600 },
   tag: {
-    background: 'rgba(255,107,91,0.12)',
-    border: '1px solid rgba(255,107,91,0.25)',
+    background: 'rgba(255,255,255,0.08)',
+    border: '1px solid rgba(255,255,255,0.16)',
     borderRadius: '4px',
     padding: '0 5px',
     fontFamily: 'var(--font-mono)',
     fontSize: '11.5px',
-    color: 'var(--coral)',
+    color: 'var(--accent)',
   },
   pre: {
     background: 'rgba(0,0,0,0.3)',
@@ -44,7 +44,7 @@ const S = {
     marginTop: '4px',
     fontFamily: 'var(--font-mono)',
     fontSize: '11px',
-    color: 'var(--cream-muted)',
+    color: 'var(--text-muted)',
     overflowX: 'auto',
     whiteSpace: 'pre-wrap',
     wordBreak: 'break-all',
@@ -53,22 +53,22 @@ const S = {
   },
   badge: {
     marginLeft: '4px',
-    background: 'rgba(244,237,224,0.08)',
+    background: 'rgba(255,255,255,0.08)',
     borderRadius: '10px',
     padding: '0 6px',
     fontSize: '10px',
-    color: 'var(--cream-muted)',
+    color: 'var(--text-muted)',
   },
 };
 
 function ThinkingStep({ step }) {
   return (
     <div style={S.card}>
-      <div style={{ ...S.row, color: 'var(--cream-muted)' }}>
+      <div style={{ ...S.row, color: 'var(--text-muted)' }}>
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
         <span>Berpikir</span>
       </div>
-      <div style={{ color: 'var(--cream-muted)', fontStyle: 'italic' }}>{step.content}</div>
+      <div style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>{step.content}</div>
     </div>
   );
 }
@@ -76,8 +76,8 @@ function ThinkingStep({ step }) {
 function ToolCallStep({ step }) {
   return (
     <div style={S.card}>
-      <div style={{ ...S.row, color: 'var(--cream)' }}>
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--coral)" strokeWidth="2" strokeLinecap="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+      <div style={{ ...S.row, color: 'var(--text-primary)' }}>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
         <span>Tool:</span>
         <span style={S.tag}>{step.tool}</span>
       </div>
@@ -98,15 +98,15 @@ function ToolResultStep({ step }) {
 
   return (
     <div style={S.card}>
-      <div style={{ ...S.row, color: hasError ? 'var(--coral)' : '#3fb950' }}>
+      <div style={{ ...S.row, color: hasError ? 'var(--danger)' : 'var(--success)' }}>
         {hasError
           ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
           : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><polyline points="20 6 9 17 4 12"/></svg>
         }
         <span>{hasError ? 'Error' : 'Hasil'}:</span>
-        <span style={{ ...S.tag, color: hasError ? 'var(--coral)' : '#3fb950', borderColor: hasError ? 'rgba(255,107,91,0.25)' : 'rgba(63,185,80,0.25)', background: hasError ? 'rgba(255,107,91,0.1)' : 'rgba(63,185,80,0.1)' }}>{step.tool}</span>
+        <span style={{ ...S.tag, color: hasError ? 'var(--danger)' : 'var(--success)', borderColor: hasError ? 'rgba(239,68,68,0.25)' : 'rgba(63,185,80,0.25)', background: hasError ? 'rgba(239,68,68,0.1)' : 'rgba(63,185,80,0.1)' }}>{step.tool}</span>
       </div>
-      <div style={{ ...S.pre, color: hasError ? 'var(--coral)' : 'var(--cream-muted)' }}>{truncated}</div>
+      <div style={{ ...S.pre, color: hasError ? 'var(--danger)' : 'var(--text-muted)' }}>{truncated}</div>
     </div>
   );
 }
@@ -120,8 +120,8 @@ function ToolCallTrace({ steps }) {
       <button
         style={S.toggleBtn}
         onClick={() => setExpanded((v) => !v)}
-        onMouseEnter={(e) => { e.currentTarget.style.borderColor = 'var(--coral)'; e.currentTarget.style.color = 'var(--cream)'; }}
-        onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'var(--border)'; e.currentTarget.style.color = 'var(--cream-muted)'; }}
+        onMouseEnter={(e) => { e.currentTarget.style.borderColor = 'var(--accent)'; e.currentTarget.style.color = 'var(--text-primary)'; }}
+        onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'var(--border)'; e.currentTarget.style.color = 'var(--text-muted)'; }}
       >
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <span>{expanded ? 'Sembunyikan' : 'Lihat'} langkah agent</span>
@@ -135,7 +135,7 @@ function ToolCallTrace({ steps }) {
               case 'thinking':    return <ThinkingStep key={i} step={step} />;
               case 'tool_call':   return <ToolCallStep key={i} step={step} />;
               case 'tool_result': return <ToolResultStep key={i} step={step} />;
-              default: return <div key={i} style={{ ...S.card, color: 'var(--cream-muted)' }}>Unknown step: {step.type}</div>;
+              default: return <div key={i} style={{ ...S.card, color: 'var(--text-muted)' }}>Unknown step: {step.type}</div>;
             }
           })}
         </div>

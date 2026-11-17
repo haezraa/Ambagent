@@ -4,19 +4,18 @@ import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import ToolCallTrace from './ToolCallTrace.jsx';
+import InlineDiffCard from './InlineDiffCard.jsx';
 
 const S = {
-  wrapper: { display: 'flex', flexDirection: 'column', marginBottom: '20px' },
+  wrapper: { display: 'flex', flexDirection: 'column', marginBottom: '22px', minWidth: 0 },
   wrapperUser: { alignItems: 'flex-end' },
-  wrapperAssistant: { alignItems: 'flex-start' },
-  label: { fontSize: '11px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '5px', color: 'var(--cream-muted)' },
-  labelUser: { color: 'var(--coral)' },
-  bubble: { maxWidth: '82%', borderRadius: '14px', padding: '11px 16px', lineHeight: 1.65, wordBreak: 'break-word', position: 'relative' },
+  wrapperAssistant: { alignItems: 'stretch' },
+  bubble: { borderRadius: '14px', padding: '11px 16px', lineHeight: 1.65, wordBreak: 'break-word', position: 'relative' },
   imageRow: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' },
   image: {
     maxWidth: '220px', maxHeight: '180px', borderRadius: '9px', display: 'block',
-    border: '1px solid rgba(20,18,61,0.35)', cursor: 'zoom-in', objectFit: 'cover',
-    background: 'rgba(20,18,61,0.25)',
+    border: '1px solid rgba(0,0,0,0.35)', cursor: 'zoom-in', objectFit: 'cover',
+    background: 'rgba(0,0,0,0.25)',
   },
   lightbox: {
     position: 'fixed', inset: 0, zIndex: 1200, background: 'rgba(0,0,0,0.86)',
@@ -27,32 +26,23 @@ const S = {
     maxWidth: '94vw', maxHeight: '92vh', borderRadius: '10px',
     boxShadow: '0 24px 80px rgba(0,0,0,0.75)', objectFit: 'contain',
   },
+  // Only user messages get a bubble.
   bubbleUser: {
-    background: 'linear-gradient(135deg, var(--coral-dark) 0%, var(--coral) 100%)',
-    color: '#fff',
+    maxWidth: '82%',
+    background: 'var(--bg-elevated)',
+    color: 'var(--text-primary)',
+    border: '1px solid var(--border)',
     borderBottomRightRadius: '4px',
     fontSize: '14.5px',
     whiteSpace: 'pre-wrap',
   },
-  bubbleAssistant: {
-    background: 'var(--navy-light)',
-    border: '1px solid var(--border)',
-    color: 'var(--cream)',
-    borderBottomLeftRadius: '4px',
-    fontSize: '14.5px',
-    width: '100%',
-    maxWidth: '100%',
-  },
-  bubbleError: {
-    background: 'rgba(255,107,91,0.1)',
-    border: '1px solid var(--coral)',
-    color: 'var(--coral)',
-  },
+  // Assistant answers sit directly on the app background (ChatGPT / DeepSeek style).
+  assistantBody: { fontSize: '14.5px', color: 'var(--text-primary)', minWidth: 0 },
+  errorText: { color: 'var(--danger)', fontSize: '14px', whiteSpace: 'pre-wrap' },
 };
 
-function CodeBlock({ node, inline, className, children, ...props }) {
+const CodeBlock = ({ inline, className, children, ...props }) => {
   const match = /language-(\w+)/.exec(className || '');
-  const language = match ? match[1] : 'text';
   const code = String(children).replace(/\n$/, '');
 
   if (inline) return <code className={className} {...props}>{children}</code>;
@@ -60,60 +50,77 @@ function CodeBlock({ node, inline, className, children, ...props }) {
   return (
     <SyntaxHighlighter
       style={vscDarkPlus}
-      language={language}
+      language={match ? match[1] : 'text'}
       PreTag="div"
-      customStyle={{ margin: 0, borderRadius: '8px', fontSize: '13px', lineHeight: '1.55', background: 'rgba(0,0,0,0.4)' }}
-      showLineNumbers={code.split('\n').length > 4}
-      wrapLongLines
+      customStyle={{ margin: '0.7em 0', borderRadius: '8px', fontSize: '12.5px' }}
       {...props}
     >
       {code}
     </SyntaxHighlighter>
   );
-}
+};
 
 function MessageBubble({ message }) {
-  const { role, content, status, toolTrace, images } = message;
+  const { role, content, status, toolTrace, images, diffs } = message;
   const [lightbox, setLightbox] = useState(null);
   const isUser = role === 'user';
   const isError = status === 'error';
   const isStreaming = status === 'streaming';
   const hasImages = Array.isArray(images) && images.length > 0;
+  const hasText = String(content ?? '').trim().length > 0;
+  const hasTrace = Array.isArray(toolTrace) && toolTrace.length > 0;
+  const hasDiffs = Array.isArray(diffs) && diffs.length > 0;
+
+  // An assistant turn with no text yet is not a bubble: show only its tool
+  // trace / diff cards while streaming, and nothing at all otherwise.
+  if (!isUser && !hasText) {
+    if (!hasTrace && !hasDiffs) return null;
+    return (
+      <div style={{ ...S.wrapper, ...S.wrapperAssistant }} className="message-appear">
+        {hasTrace && <ToolCallTrace steps={toolTrace} />}
+        {hasDiffs && diffs.map((d, i) => <InlineDiffCard key={i} diff={d} />)}
+      </div>
+    );
+  }
 
   return (
     <div style={{ ...S.wrapper, ...(isUser ? S.wrapperUser : S.wrapperAssistant) }} className="message-appear">
-      <span style={{ ...S.label, ...(isUser ? S.labelUser : {}) }}>{isUser ? 'Kamu' : 'Ambagent'}</span>
-
-      {!isUser && toolTrace && toolTrace.length > 0 && <ToolCallTrace steps={toolTrace} />}
-
-      <div style={{ ...S.bubble, ...(isUser ? S.bubbleUser : S.bubbleAssistant), ...(isError ? S.bubbleError : {}) }}>
-        {isUser ? (
-          <>
-            {hasImages && (
-              <div style={S.imageRow}>
-                {images.map((img) => (
-                  <img
-                    key={img.url}
-                    src={img.url}
-                    alt={img.filename || 'lampiran'}
-                    style={S.image}
-                    onClick={() => setLightbox(img)}
-                    title="Klik untuk memperbesar"
-                  />
-                ))}
+      {isUser ? (
+        <div style={{ ...S.bubble, ...S.bubbleUser }}>
+          {hasImages && (
+            <div style={S.imageRow}>
+              {images.map((img) => (
+                <img
+                  key={img.url}
+                  src={img.url}
+                  alt={img.filename || 'lampiran'}
+                  style={S.image}
+                  onClick={() => setLightbox(img)}
+                  title="Klik untuk memperbesar"
+                />
+              ))}
+            </div>
+          )}
+          {content && <span>{content}</span>}
+        </div>
+      ) : (
+        <>
+          {hasTrace && <ToolCallTrace steps={toolTrace} />}
+          {hasDiffs && diffs.map((d, i) => <InlineDiffCard key={i} diff={d} />)}
+          <div style={S.assistantBody}>
+            {isError ? (
+              <div style={S.errorText}>{content}</div>
+            ) : (
+              <div className="markdown-body">
+                <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ code: CodeBlock }}>
+                  {content || ' '}
+                </ReactMarkdown>
+                {isStreaming && <span className="blinking-cursor">▌</span>}
               </div>
             )}
-            {content && <span>{content}</span>}
-          </>
-        ) : (
-          <div className="markdown-body">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ code: CodeBlock }}>
-              {content || ' '}
-            </ReactMarkdown>
-            {isStreaming && <span className="blinking-cursor">▌</span>}
           </div>
-        )}
-      </div>
+        </>
+      )}
 
       {lightbox && (
         <div style={S.lightbox} onClick={() => setLightbox(null)} role="dialog" aria-modal="true">

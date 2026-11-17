@@ -60,6 +60,23 @@ export async function initDb() {
     console.log(`[DB] Backfilled project_path for ${backfill.affectedRows} session(s) → ${fallbackRoot}`);
   }
 
+  // ── Migration: sessions.is_pinned ──────────────────────────────────────────
+  const [pinCols] = await db.execute(`
+    SELECT COLUMN_NAME
+      FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME   = 'sessions'
+       AND COLUMN_NAME  = 'is_pinned'
+  `);
+
+  if (pinCols.length === 0) {
+    await db.execute(`
+      ALTER TABLE sessions
+        ADD COLUMN is_pinned BOOLEAN NOT NULL DEFAULT FALSE AFTER project_path
+    `);
+    console.log('[DB] Migration applied: sessions.is_pinned added.');
+  }
+
   // Drop and recreate messages table to add raw_message column cleanly.
   // All old data (without full tool context) is unusable anyway.
   await db.execute(`DROP TABLE IF EXISTS messages`);

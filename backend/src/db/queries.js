@@ -23,14 +23,22 @@ export async function getSession(sessionId) {
 export async function listSessions() {
   const db = getPool();
   const [rows] = await db.execute(
-    'SELECT id, title, project_path, created_at, updated_at FROM sessions ORDER BY updated_at DESC'
+    `SELECT id, title, project_path, is_pinned, created_at, updated_at
+       FROM sessions
+      ORDER BY is_pinned DESC, updated_at DESC`
   );
-  return rows;
+  return rows.map((r) => ({ ...r, is_pinned: Boolean(r.is_pinned) }));
 }
 
 export async function updateSessionTitle(sessionId, title) {
   const db = getPool();
   await db.execute('UPDATE sessions SET title = ? WHERE id = ?', [title, sessionId]);
+}
+
+/** Pin / unpin a session so it sorts above the regular history list. */
+export async function updateSessionPinned(sessionId, isPinned) {
+  const db = getPool();
+  await db.execute('UPDATE sessions SET is_pinned = ? WHERE id = ?', [isPinned ? 1 : 0, sessionId]);
 }
 
 /** Set the per-session workspace (absolute folder path). */
@@ -68,7 +76,9 @@ export async function saveRawMessage(sessionId, msgObject) {
 
 /**
  * Returns the full OpenAI-format conversation history reconstructed from raw_message.
- * Excludes system messages (they are rebuilt from scratch each request).
+ * Excludes system messages (they are rebuilt from scratch each request) and any
+ * UI-only entries flagged `isError` — an error bubble must never be replayed to
+ * the model as if it were its own previous answer.
  * Safe to pass directly to the LLM as the `history` array.
  */
 export async function getHistory(sessionId) {
@@ -78,17 +88,101 @@ export async function getHistory(sessionId) {
     [sessionId, 'system']
   );
 
-  return rows.map((row) => {
+  return rows
+    .map((row) => {
+      try {
+        // mysql2 may already parse JSON columns — handle both cases
+        return typeof row.raw_message === 'string'
+          ? JSON.parse(row.raw_message)
+          : row.raw_message;
+      } catch {
+        // Fallback: should never happen, but don't crash the agent loop
+        return { role: 'user', content: '[corrupted message]' };
+      }
+    })
+    .filter((msg) => !msg?.isError);
+}
+
+/**
+ * UI-shaped history: one entry per bubble the user should actually see.
+ *
+ * The agent loop persists every intermediate step (assistant `tool_calls` with
+ * null/empty content, plus each `tool` result). Rendering those verbatim gives
+ * empty "Ambagent" bubbles after a reload, so they are folded into the next
+ * assistant answer as `toolCalls` metadata instead.
+ *
+ * @returns {Promise<Array<{id, role, content, images?, toolCalls?, isError?, created_at}>>}
+ */
+export async function getUiHistory(sessionId) {
+  const db = getPool();
+  const [rows] = await db.execute(
+    'SELECT id, role, content, raw_message, created_at FROM messages WHERE session_id = ? AND role != ? ORDER BY id ASC',
+    [sessionId, 'system']
+  );
+
+  const out = [];
+  let pendingCalls = [];   // tool calls awaiting the answer that used them
+  let pendingDiffs = [];   // file diffs produced by those tool calls
+
+  for (const row of rows) {
+    let raw = {};
     try {
-      // mysql2 may already parse JSON columns — handle both cases
-      return typeof row.raw_message === 'string'
-        ? JSON.parse(row.raw_message)
-        : row.raw_message;
-    } catch {
-      // Fallback: should never happen, but don't crash the agent loop
-      return { role: 'user', content: '[corrupted message]' };
+      raw = typeof row.raw_message === 'string' ? JSON.parse(row.raw_message) : (row.raw_message || {});
+    } catch { raw = {}; }
+
+    if (row.role === 'tool') {
+      // Tool payloads are trace detail, not bubbles — but a file diff belongs
+      // to the answer that produced it.
+      try {
+        const result = typeof row.content === 'string' ? JSON.parse(row.content) : row.content;
+        if (result?.diff?.diffLines?.length || result?.diff) pendingDiffs.push(result.diff);
+      } catch { /* non-JSON tool output: nothing to show */ }
+      continue;
     }
-  });
+
+    if (row.role === 'assistant') {
+      const calls = Array.isArray(raw.tool_calls) ? raw.tool_calls : [];
+      const text = typeof raw.content === 'string' ? raw.content.trim() : '';
+
+      const mapped = calls.map((c) => {
+        let args = c?.function?.arguments;
+        if (typeof args === 'string') {
+          try { args = JSON.parse(args); } catch { /* keep the raw string */ }
+        }
+        return { name: c?.function?.name || 'tool', args: args ?? {} };
+      });
+      pendingCalls.push(...mapped);
+
+      // Intermediate step (no text) or an empty stray answer → not a bubble.
+      if (!text) continue;
+
+      out.push({
+        id: row.id,
+        role: 'assistant',
+        content: text,
+        ...(pendingCalls.length > 0 ? { toolCalls: pendingCalls } : {}),
+        ...(pendingDiffs.length > 0 ? { diffs: pendingDiffs } : {}),
+        ...(raw.isError ? { isError: true } : {}),
+        created_at: row.created_at,
+      });
+      pendingCalls = [];
+      pendingDiffs = [];
+      continue;
+    }
+
+    // user
+    out.push({
+      id: row.id,
+      role: 'user',
+      content: row.content ?? '',
+      images: Array.isArray(raw.images) ? raw.images : [],
+      created_at: row.created_at,
+    });
+    pendingCalls = [];   // stray calls from an abandoned turn
+    pendingDiffs = [];
+  }
+
+  return out;
 }
 
 // Legacy helper kept for the final assistant text saved by chat.js

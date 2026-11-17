@@ -180,7 +180,10 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
     try {
       assistantMessage = await callLLM({ messages, tools: allToolDefinitions, provider, model });
     } catch (err) {
-      emit('error', { message: `LLM call failed: ${err.message}` });
+      const errorText = `LLM call failed: ${err.message}`;
+      // Persist as a UI-only error bubble (filtered out of getHistory).
+      persist({ role: 'assistant', content: errorText, isError: true });
+      emit('error', { message: errorText });
       return;
     }
 
@@ -290,13 +293,15 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
     }
 
     console.warn('[AgentLoop] LLM returned empty message.');
-    emit('done', {
-      fullContent: '*(Jawaban kosong dari model. Coba ulangi pertanyaan dengan lebih spesifik.)*',
-    });
+    const emptyText = '*(Jawaban kosong dari model. Coba ulangi pertanyaan dengan lebih spesifik.)*';
+    persist({ role: 'assistant', content: emptyText });
+    emit('done', { fullContent: emptyText });
     return;
   }
 
   console.warn(`[AgentLoop] Reached MAX_ITERATIONS (${MAX_ITERATIONS}).`);
+  const limitText = `⚠️ Batas iterasi tercapai (${MAX_ITERATIONS}x). Agent berhenti tanpa jawaban akhir — coba pecah permintaan menjadi langkah yang lebih kecil.`;
+  persist({ role: 'assistant', content: limitText });
   emit('iteration_limit', {
     summary   : `Agent menggunakan semua ${MAX_ITERATIONS} iterasi tanpa jawaban akhir.`,
     iterations: MAX_ITERATIONS,

@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
-// SVG icons inline (dari thesvg.org standar)
+// ── Icons (raw SVG, thesvg.org style) ────────────────────────────────────────
 const IconPlus = () => (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
     <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
@@ -11,6 +11,21 @@ const IconChat = () => (
     <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
   </svg>
 );
+const IconDots = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+    <circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/>
+  </svg>
+);
+const IconPin = ({ filled = false }) => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
+  </svg>
+);
+const IconPencil = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>
+  </svg>
+);
 const IconTrash = () => (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/>
@@ -19,7 +34,7 @@ const IconTrash = () => (
 
 const S = {
   sidebar: {
-    width: '240px',
+    width: '248px',
     flexShrink: 0,
     backgroundColor: 'var(--bg-sidebar)',
     borderRight: '1px solid var(--border)',
@@ -28,173 +43,364 @@ const S = {
     overflow: 'hidden',
   },
   brand: {
-    padding: '18px 16px 14px',
+    // Left padding smaller so the logo sits flush left, leaving room for a
+    // search button on the right later.
+    padding: '16px 16px 14px 12px',
     borderBottom: '1px solid var(--border)',
     display: 'flex',
     alignItems: 'center',
-    gap: '10px',
+    justifyContent: 'flex-start',
   },
-  brandLogo: {
-    width: '30px',
-    height: '30px',
-    borderRadius: '8px',
-    backgroundColor: 'var(--coral)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  brandName: {
-    fontSize: '16px',
-    fontWeight: 700,
-    color: 'var(--cream)',
-    letterSpacing: '-0.3px',
-  },
+  logo: { height: '22px', width: 'auto', objectFit: 'contain', display: 'block' },
   newBtn: {
     margin: '12px',
-    padding: '9px 14px',
-    backgroundColor: 'var(--coral)',
-    color: '#fff',
-    border: 'none',
-    borderRadius: '8px',
-    fontSize: '13.5px',
-    fontWeight: 600,
-    cursor: 'pointer',
+    padding: '10px 12px',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
     gap: '7px',
-    transition: 'background 0.15s, transform 0.1s',
+    backgroundColor: 'var(--accent)',
+    color: 'var(--on-accent)',
+    border: 'none',
+    borderRadius: '10px',
+    fontSize: '13.5px',
+    fontWeight: 600,
     fontFamily: 'inherit',
+    cursor: 'pointer',
+    transition: 'opacity 0.15s',
   },
   listLabel: {
-    padding: '6px 16px 4px',
+    padding: '10px 10px 6px',
     fontSize: '10.5px',
     fontWeight: 600,
-    letterSpacing: '0.08em',
     textTransform: 'uppercase',
-    color: 'var(--cream-muted)',
+    letterSpacing: '0.08em',
+    color: 'var(--text-muted)',
   },
-  list: {
-    flex: 1,
-    overflowY: 'auto',
-    padding: '4px 8px 12px',
-  },
+  // One scroll container holds both sections, so Sematkan sits directly above
+  // Riwayat instead of each list stretching to fill the sidebar.
+  scroll: { flex: 1, overflowY: 'auto', padding: '0 8px 12px', minHeight: 0 },
+  sectionDivider: { height: '1px', background: 'var(--border)', margin: '8px 8px 2px' },
+  empty: { padding: '14px 12px', fontSize: '12.5px', color: 'var(--text-muted)', lineHeight: 1.6, textAlign: 'center' },
   item: {
+    position: 'relative',
     display: 'flex',
     alignItems: 'center',
     gap: '8px',
-    padding: '8px 10px',
-    borderRadius: '7px',
+    padding: '8px 8px 8px 10px',
+    borderRadius: '8px',
     cursor: 'pointer',
-    transition: 'background 0.15s',
     marginBottom: '2px',
-    minWidth: 0,
+    transition: 'background 0.12s',
   },
-  itemActive: {
-    backgroundColor: 'rgba(244, 237, 224, 0.1)',
-  },
+  itemActive: { backgroundColor: 'rgba(255,255,255,0.08)' },
+  itemIcon: { flexShrink: 0, display: 'flex', color: 'var(--text-dim)' },
+  itemIconActive: { color: 'var(--text-primary)' },
   itemText: {
     flex: 1,
     fontSize: '13px',
-    color: 'var(--cream)',
+    color: 'var(--text-primary)',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  itemTextMuted: {
-    color: 'var(--cream-muted)',
-  },
-  deleteBtn: {
+  itemTextMuted: { color: 'var(--text-muted)' },
+  menuBtn: {
     flexShrink: 0,
-    background: 'none',
-    border: 'none',
-    color: 'var(--cream-muted)',
-    cursor: 'pointer',
-    padding: '2px',
+    width: '24px',
+    height: '24px',
     display: 'flex',
     alignItems: 'center',
-    opacity: 0,
-    transition: 'opacity 0.15s',
-    borderRadius: '4px',
+    justifyContent: 'center',
+    background: 'transparent',
+    border: 'none',
+    borderRadius: '6px',
+    color: 'var(--text-muted)',
+    cursor: 'pointer',
+    padding: 0,
   },
-  empty: {
-    padding: '20px 16px',
+  menu: {
+    position: 'absolute',
+    top: '34px',
+    right: '6px',
+    zIndex: 40,
+    minWidth: '168px',
+    background: 'var(--bg-elevated)',
+    border: '1px solid var(--border-strong)',
+    borderRadius: '10px',
+    padding: '5px',
+    boxShadow: '0 12px 32px rgba(0,0,0,0.55)',
+    animation: 'cardSlideIn 0.12s ease-out',
+  },
+  menuItem: {
+    width: '100%',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '9px',
+    padding: '8px 10px',
+    background: 'transparent',
+    border: 'none',
+    borderRadius: '7px',
+    color: 'var(--text-primary)',
     fontSize: '12.5px',
-    color: 'var(--cream-muted)',
-    textAlign: 'center',
-    lineHeight: 1.6,
+    fontFamily: 'inherit',
+    textAlign: 'left',
+    cursor: 'pointer',
+  },
+  menuItemDanger: { color: 'var(--danger)' },
+  renameInput: {
+    flex: 1,
+    minWidth: 0,
+    background: 'var(--bg-input)',
+    border: '1px solid var(--border-strong)',
+    borderRadius: '6px',
+    color: 'var(--text-primary)',
+    fontFamily: 'inherit',
+    fontSize: '13px',
+    padding: '3px 6px',
+    outline: 'none',
+  },
+  overlay: {
+    position: 'fixed',
+    inset: 0,
+    zIndex: 1300,
+    background: 'rgba(0,0,0,0.6)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '24px',
+    animation: 'backdropFadeIn 0.14s ease-out',
+  },
+  dialog: {
+    width: '100%',
+    maxWidth: '380px',
+    background: 'var(--bg-card)',
+    border: '1px solid var(--border-strong)',
+    borderRadius: '16px',
+    padding: '22px',
+    animation: 'cardSlideIn 0.16s ease-out',
+    boxShadow: '0 24px 64px rgba(0,0,0,0.6)',
+  },
+  dialogTitle: { fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '8px' },
+  dialogText: { fontSize: '13px', color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: '20px' },
+  dialogRow: { display: 'flex', justifyContent: 'flex-end', gap: '8px' },
+  btnGhost: {
+    padding: '8px 16px',
+    background: 'transparent',
+    border: '1px solid var(--border-strong)',
+    borderRadius: '9px',
+    color: 'var(--text-primary)',
+    fontSize: '13px',
+    fontFamily: 'inherit',
+    cursor: 'pointer',
+  },
+  btnDanger: {
+    padding: '8px 16px',
+    background: 'var(--accent)',
+    border: 'none',
+    borderRadius: '9px',
+    color: 'var(--on-accent)',
+    fontSize: '13px',
+    fontWeight: 600,
+    fontFamily: 'inherit',
+    cursor: 'pointer',
   },
 };
 
-export default function Sidebar({ sessions, activeId, onNewChat, onSelectSession, onDeleteSession }) {
+export default function Sidebar({
+  sessions, activeId, onNewChat, onSelectSession,
+  onRenameSession, onTogglePin, onDeleteSession,
+}) {
+  const [menuId, setMenuId] = useState(null);
   const [hoveredId, setHoveredId] = useState(null);
+  const [renamingId, setRenamingId] = useState(null);
+  const [draftTitle, setDraftTitle] = useState('');
+  const [confirmId, setConfirmId] = useState(null);
+  const rootRef = useRef(null);
+
+  // Close the dropdown on any outside click.
+  useEffect(() => {
+    if (!menuId) return undefined;
+    const onDocDown = (e) => {
+      if (!rootRef.current?.contains(e.target)) setMenuId(null);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [menuId]);
+
+  const pinned = sessions.filter((s) => s.is_pinned);
+  const rest = sessions.filter((s) => !s.is_pinned);
+
+  const startRename = (s) => {
+    setMenuId(null);
+    setRenamingId(s.id);
+    setDraftTitle(s.title);
+  };
+
+  const commitRename = () => {
+    const title = draftTitle.trim();
+    if (renamingId && title) onRenameSession(renamingId, title);
+    setRenamingId(null);
+    setDraftTitle('');
+  };
+
+  const renderItem = (s) => {
+    const isActive = s.id === activeId;
+    const isHovered = s.id === hoveredId;
+    const isMenuOpen = menuId === s.id;
+    const isRenaming = renamingId === s.id;
+
+    return (
+      <div
+        key={s.id}
+        style={{
+          ...S.item,
+          ...(isActive ? S.itemActive : {}),
+          ...(isHovered && !isActive ? { backgroundColor: 'rgba(255,255,255,0.05)' } : {}),
+        }}
+        onClick={() => { if (!isRenaming) onSelectSession(s.id); }}
+        onMouseEnter={() => setHoveredId(s.id)}
+        onMouseLeave={() => setHoveredId(null)}
+      >
+        <span style={{ ...S.itemIcon, ...(isActive ? S.itemIconActive : {}) }}>
+          {s.is_pinned ? <IconPin filled /> : <IconChat />}
+        </span>
+
+        {isRenaming ? (
+          <input
+            style={S.renameInput}
+            value={draftTitle}
+            autoFocus
+            onChange={(e) => setDraftTitle(e.target.value)}
+            onClick={(e) => e.stopPropagation()}
+            onBlur={commitRename}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') { e.preventDefault(); commitRename(); }
+              if (e.key === 'Escape') { e.preventDefault(); setRenamingId(null); }
+            }}
+          />
+        ) : (
+          <span
+            style={{ ...S.itemText, ...(isActive ? {} : S.itemTextMuted) }}
+            title={s.title}
+            onDoubleClick={() => startRename(s)}
+          >
+            {s.title}
+          </span>
+        )}
+
+        {!isRenaming && (
+          <button
+            style={{ ...S.menuBtn, opacity: isHovered || isMenuOpen ? 1 : 0 }}
+            onClick={(e) => { e.stopPropagation(); setMenuId(isMenuOpen ? null : s.id); }}
+            title="Opsi lain"
+            aria-label="Opsi lain"
+          >
+            <IconDots />
+          </button>
+        )}
+
+        {isMenuOpen && (
+          <div style={S.menu} onClick={(e) => e.stopPropagation()}>
+            <button
+              style={S.menuItem}
+              onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.07)'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+              onClick={() => startRename(s)}
+            >
+              <IconPencil /> Ubah nama
+            </button>
+            <button
+              style={S.menuItem}
+              onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.07)'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+              onClick={() => { setMenuId(null); onTogglePin(s.id, !s.is_pinned); }}
+            >
+              <IconPin filled={s.is_pinned} /> {s.is_pinned ? 'Lepas sematan' : 'Sematkan'}
+            </button>
+            <button
+              style={{ ...S.menuItem, ...S.menuItemDanger }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(239,68,68,0.12)'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+              onClick={() => { setMenuId(null); setConfirmId(s.id); }}
+            >
+              <IconTrash /> Hapus
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const confirmSession = sessions.find((s) => s.id === confirmId) || null;
 
   return (
-    <aside style={S.sidebar}>
-      {/* Brand */}
+    <aside style={S.sidebar} ref={rootRef}>
+      {/* Logo already contains the wordmark — no extra text */}
       <div style={S.brand}>
-        <div style={S.brandLogo}>
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>
-          </svg>
-        </div>
-        <span style={S.brandName}>Ambagent</span>
+        <img src="/ambagent-logo.svg" alt="Ambagent" style={S.logo} />
       </div>
 
-      {/* New Chat button */}
       <button
         style={S.newBtn}
         onClick={onNewChat}
-        onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--coral-dark)'; }}
-        onMouseLeave={(e) => { e.currentTarget.style.background = 'var(--coral)'; }}
-        onMouseDown={(e) => { e.currentTarget.style.transform = 'scale(0.97)'; }}
-        onMouseUp={(e) => { e.currentTarget.style.transform = 'scale(1)'; }}
+        onMouseEnter={(e) => { e.currentTarget.style.opacity = '0.88'; }}
+        onMouseLeave={(e) => { e.currentTarget.style.opacity = '1'; }}
       >
         <IconPlus /> New Chat
       </button>
 
-      {/* Session list */}
-      {sessions.length > 0 && (
-        <div style={S.listLabel}>Riwayat</div>
-      )}
-      <div style={S.list}>
-        {sessions.length === 0 ? (
-          <div style={S.empty}>Belum ada riwayat chat.<br />Klik "New Chat" untuk mulai.</div>
-        ) : (
-          sessions.map((s) => {
-            const isActive = s.id === activeId;
-            const isHovered = s.id === hoveredId;
-            return (
-              <div
-                key={s.id}
-                style={{
-                  ...S.item,
-                  ...(isActive ? S.itemActive : {}),
-                  ...(isHovered && !isActive ? { backgroundColor: 'rgba(244,237,224,0.05)' } : {}),
-                }}
-                onClick={() => onSelectSession(s.id)}
-                onMouseEnter={() => setHoveredId(s.id)}
-                onMouseLeave={() => setHoveredId(null)}
-              >
-                <span style={{ color: isActive ? 'var(--coral)' : 'var(--cream-muted)', flexShrink: 0 }}>
-                  <IconChat />
-                </span>
-                <span style={{ ...S.itemText, ...(isActive ? {} : S.itemTextMuted) }}>
-                  {s.title}
-                </span>
-                <button
-                  style={{ ...S.deleteBtn, opacity: isHovered ? 1 : 0 }}
-                  onClick={(e) => { e.stopPropagation(); onDeleteSession(s.id); }}
-                  title="Hapus sesi"
-                >
-                  <IconTrash />
-                </button>
-              </div>
-            );
-          })
+      <div style={S.scroll}>
+        {pinned.length > 0 && (
+          <>
+            <div style={S.listLabel}>Sematkan</div>
+            <div>{pinned.map(renderItem)}</div>
+            <div style={S.sectionDivider} />
+          </>
         )}
+
+        {sessions.length > 0 && <div style={S.listLabel}>Riwayat</div>}
+        <div>
+          {sessions.length === 0 ? (
+            <div style={S.empty}>Belum ada riwayat chat.<br />Klik "New Chat" untuk mulai.</div>
+          ) : rest.length === 0 ? (
+            <div style={S.empty}>Semua obrolan disematkan.</div>
+          ) : (
+            rest.map(renderItem)
+          )}
+        </div>
       </div>
+
+      {/* Delete confirmation */}
+      {confirmSession && (
+        <div style={S.overlay} onClick={() => setConfirmId(null)} role="dialog" aria-modal="true">
+          <div style={S.dialog} onClick={(e) => e.stopPropagation()}>
+            <div style={S.dialogTitle}>Hapus obrolan ini?</div>
+            <div style={S.dialogText}>
+              "{confirmSession.title}" beserta seluruh riwayat pesannya akan dihapus permanen.
+              Tindakan ini tidak bisa dibatalkan.
+            </div>
+            <div style={S.dialogRow}>
+              <button
+                style={S.btnGhost}
+                onClick={() => setConfirmId(null)}
+                onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+              >
+                Batal
+              </button>
+              <button
+                style={S.btnDanger}
+                onClick={() => { onDeleteSession(confirmSession.id); setConfirmId(null); }}
+                onMouseEnter={(e) => { e.currentTarget.style.opacity = '0.85'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.opacity = '1'; }}
+              >
+                Hapus
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

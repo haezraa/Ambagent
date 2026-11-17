@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { validatePath } from '../guardrails/enforcer.js';
+import { buildLineDiff } from '../utils/diff.js';
 
 export const toolDefinition = {
   type: 'function',
@@ -68,10 +69,22 @@ export async function executeTool(args, projectRoot) {
     return { error: `Failed to write file: ${err.message}` };
   }
 
+  const relPath = path.relative(resolvedRoot, resolvedPath).replace(/\\/g, '/');
+  const { addedLines, removedLines, diffLines, truncated } = buildLineDiff(raw, updated);
+
   return {
     success: true,
-    path: path.relative(resolvedRoot, resolvedPath).replace(/\\/g, '/'),
+    path: relPath,
     linesReplaced: end_line - start_line + 1,
     totalLines: updated.split('\n').length,
+    diff: {
+      filePath: relPath,
+      fileName: path.basename(resolvedPath),
+      addedLines,
+      removedLines,
+      diffLines,
+      truncated,
+      created: false,
+    },
   };
 }
