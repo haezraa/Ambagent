@@ -242,7 +242,7 @@ function buildHeaders(config) {
  * @param {string}  [options.model]    - Model override.
  * @returns {Promise<{ role: string, content: string, tool_calls?: Array }>}
  */
-export async function callLLM({ messages, tools = [], provider, model, stream = false }) {
+export async function callLLM({ messages, tools = [], provider, model, stream = false, signal }) {
   const config = resolveRequestConfig({ providerId: provider, model });
   if (!config.ok) {
     const err = new Error(config.error);
@@ -255,6 +255,14 @@ export async function callLLM({ messages, tools = [], provider, model, stream = 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
+  // Bridge the caller's signal (user pressed Stop) into our own controller so
+  // the in-flight provider request is cancelled immediately.
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
   console.log(`[LLM] POST ${config.url}`);
 
   let response;
@@ -266,6 +274,13 @@ export async function callLLM({ messages, tools = [], provider, model, stream = 
       signal : controller.signal,
     });
   } catch (err) {
+    // A user-initiated stop is not a provider failure — surface it as such.
+    if (signal?.aborted) {
+      const aborted = new Error('Dibatalkan oleh pengguna.');
+      aborted.code = 'aborted';
+      aborted.name = 'AbortError';
+      throw aborted;
+    }
     const friendly = friendlyError({
       err,
       providerLabel: config.provider.label,
@@ -278,6 +293,7 @@ export async function callLLM({ messages, tools = [], provider, model, stream = 
     throw error;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
   }
 
   if (!response.ok) {

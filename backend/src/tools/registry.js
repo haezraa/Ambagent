@@ -1,5 +1,6 @@
 import { toolDefinition as readFileDef,      executeTool as executeReadFile      } from './readFile.js';
 import { toolDefinition as searchFilesDef,   executeTool as executeSearchFiles   } from './searchFiles.js';
+import { toolDefinition as searchInFilesDef, executeTool as executeSearchInFiles } from './searchInFiles.js';
 import { toolDefinition as listDirectoryDef, executeTool as executeListDirectory } from './listDirectory.js';
 import { toolDefinition as writeFileDef,     executeTool as executeWriteFile     } from './writeFile.js';
 import { toolDefinition as editFileDef,      executeTool as executeEditFile      } from './editFile.js';
@@ -9,6 +10,7 @@ import { toolDefinition as deleteFileDef,    executeTool as executeDeleteFile   
 export const allToolDefinitions = [
   readFileDef,
   searchFilesDef,
+  searchInFilesDef,
   listDirectoryDef,
   writeFileDef,
   editFileDef,
@@ -19,6 +21,7 @@ export const allToolDefinitions = [
 const TOOL_MAP = new Map([
   ['read_file',       executeReadFile],
   ['search_files',    executeSearchFiles],
+  ['search_in_files', executeSearchInFiles],
   ['list_directory',  executeListDirectory],
   ['write_file',      executeWriteFile],
   ['edit_file',       executeEditFile],

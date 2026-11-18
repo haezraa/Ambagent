@@ -20,10 +20,15 @@ function parseSseChunk(buffer) {
   return results;
 }
 
-export function useChat({ sessionId, onSessionCreated }) {
+export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode = 'manual' }) {
   const [messages, setMessages]           = useState([]);
   const [isLoading, setIsLoading]         = useState(false);
   const [pendingApproval, setPendingApproval] = useState(null);
+
+  // True while GET /api/sessions/:id/messages is in flight. ChatWindow uses it
+  // to hold a neutral pane instead of flashing the welcome screen between
+  // sessions.
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
   // Ref tracks the current streaming assistant message ID
   const streamingMsgId = useRef(null);
@@ -37,6 +42,18 @@ export function useChat({ sessionId, onSessionCreated }) {
   // that would wipe the in-flight optimistic messages.
   const selfCreatedSessionRef = useRef(null);
 
+  // Monotonic id for the newest history request. Switching sessions twice in
+  // quick succession can land the first response last; comparing against this
+  // stops a stale response from overwriting the session now on screen.
+  const historyReqRef = useRef(0);
+
+  // AbortController for the in-flight /api/chat stream (Stop button).
+  const abortRef = useRef(null);
+
+  // Set right before we abort so the catch block below can tell a user-initiated
+  // stop apart from a genuine connection failure (no red error bubble on stop).
+  const stoppedByUserRef = useRef(false);
+
   const setLoading = (v) => {
     isLoadingRef.current = v;
     setIsLoading(v);
@@ -47,14 +64,28 @@ export function useChat({ sessionId, onSessionCreated }) {
   }, []);
 
   const loadHistory = useCallback(async (sid) => {
-    if (!sid) return;
+    if (!sid) {
+      historyReqRef.current++;   // invalidate any in-flight request
+      setMessages([]);
+      setIsLoadingHistory(false);
+      return;
+    }
     // A stream is writing these messages right now — reloading would drop them.
     if (isLoadingRef.current) return;
+
+    const reqId = ++historyReqRef.current;
+
+    // Flag first, clear second: ChatWindow keys the welcome screen off
+    // messages.length, so clearing before this flag is set would flash it.
+    setIsLoadingHistory(true);
+    setMessages([]);
+
     try {
       const r = await fetch(`/api/sessions/${sid}/messages`);
       const history = await r.json();
+      if (reqId !== historyReqRef.current) return;   // superseded by a newer switch
+      if (isLoadingRef.current) return;              // stream started while fetching
       if (!Array.isArray(history)) return;
-      if (isLoadingRef.current) return;   // stream started while we were fetching
       const mapped = history.map((m) => ({
         id: String(m.id ?? Math.random()),
         role: m.role,
@@ -70,6 +101,9 @@ export function useChat({ sessionId, onSessionCreated }) {
       setMessages(mapped);
     } catch (err) {
       console.error('[useChat] loadHistory error:', err);
+    } finally {
+      // Only the newest request owns the loading flag.
+      if (reqId === historyReqRef.current) setIsLoadingHistory(false);
     }
   }, []);
 
@@ -103,6 +137,10 @@ export function useChat({ sessionId, onSessionCreated }) {
       { id: assistantId, role: 'assistant', content: '', status: 'streaming', toolTrace: [] },
     ]);
     setLoading(true);
+    stoppedByUserRef.current = false;
+
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     // Always clear any stale approval state before starting a new stream
     setPendingApproval(null);
@@ -111,9 +149,11 @@ export function useChat({ sessionId, onSessionCreated }) {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           sessionId,
           message: trimmed,
+          approvalMode,
           ...(images.length > 0 ? { images } : {}),
           // Draft chat: the workspace picked before the first message.
           ...(!sessionId && draftProjectPath ? { projectPath: draftProjectPath } : {}),
@@ -144,6 +184,11 @@ export function useChat({ sessionId, onSessionCreated }) {
               // trigger a history reload that would wipe this live stream.
               selfCreatedSessionRef.current = data.sessionId;
               if (onSessionCreated) onSessionCreated(data.sessionId);
+              break;
+
+            case 'session_renamed':
+              // Backend auto-titled the session from the first user message.
+              if (onAutoTitle) onAutoTitle(data.sessionId, data.title);
               break;
 
             case 'thinking':
@@ -180,6 +225,7 @@ export function useChat({ sessionId, onSessionCreated }) {
                 requestId  : data.requestId,
                 action     : data.action,
                 description: data.description,
+                args       : data.args ?? null,
               });
               break;
 
@@ -238,20 +284,41 @@ export function useChat({ sessionId, onSessionCreated }) {
       setLoading(false);
 
     } catch (err) {
-      console.error('[useChat] stream error:', err);
-      if (streamingMsgId.current) {
-        updateMessage(streamingMsgId.current, (msg) => ({
-          ...msg,
-          content: `Koneksi error: ${err.message}`,
-          status : 'error',
-        }));
+      // A user-initiated stop is not an error: keep whatever already streamed
+      // and mark the bubble complete instead of showing a red failure message.
+      if (stoppedByUserRef.current || err.name === 'AbortError') {
+        if (streamingMsgId.current) {
+          updateMessage(streamingMsgId.current, (msg) => ({
+            ...msg,
+            status: 'complete',
+          }));
+        }
+        console.log('[useChat] Generation stopped by user.');
+      } else {
+        console.error('[useChat] stream error:', err);
+        if (streamingMsgId.current) {
+          updateMessage(streamingMsgId.current, (msg) => ({
+            ...msg,
+            content: `Koneksi error: ${err.message}`,
+            status : 'error',
+          }));
+        }
       }
       setPendingApproval(null);
       setLoading(false);
+    } finally {
+      abortRef.current = null;
     }
-  // sessionId and onSessionCreated are the only external deps that matter;
-  // isLoading is intentionally read via ref to avoid stale closures.
-  }, [sessionId, onSessionCreated, updateMessage]);
+  // sessionId, onSessionCreated and onAutoTitle are the only external deps that
+  // matter; isLoading is intentionally read via ref to avoid stale closures.
+  }, [sessionId, onSessionCreated, onAutoTitle, updateMessage, approvalMode]);
+
+  /** Stop the running stream (Stop button). Safe to call when idle. */
+  const stopGeneration = useCallback(() => {
+    if (!abortRef.current) return;
+    stoppedByUserRef.current = true;
+    abortRef.current.abort();
+  }, []);
 
   const approveAction = useCallback(async (requestId, approved) => {
     // Clear modal immediately so UI is responsive
@@ -275,7 +342,7 @@ export function useChat({ sessionId, onSessionCreated }) {
   }, []);
 
   return {
-    messages, isLoading, pendingApproval,
-    sendMessage, approveAction, loadHistory, shouldSkipHistoryLoad, setMessages,
+    messages, isLoading, isLoadingHistory, pendingApproval,
+    sendMessage, stopGeneration, approveAction, loadHistory, shouldSkipHistoryLoad, setMessages,
   };
 }

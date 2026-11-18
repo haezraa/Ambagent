@@ -124,6 +124,15 @@ const S = {
     wordBreak: 'break-all',
     marginBottom: '16px',
   },
+  monoBox: {
+    background: 'rgba(0,0,0,0.3)',
+    borderRadius: '6px',
+    padding: '8px 12px',
+    fontFamily: 'var(--font-mono)',
+    fontSize: '13px',
+    color: 'var(--text-primary)',
+    wordBreak: 'break-all',
+  },
   descBox: {
     background: 'rgba(239,68,68,0.07)',
     border: '1px solid rgba(239,68,68,0.2)',
@@ -173,7 +182,8 @@ const S = {
  * }} props
  */
 export default function ApprovalDialog({ approval, onApprove, onReject }) {
-  const { requestId, action, description } = approval;
+  const { requestId, action, description, args } = approval;
+  const a = args && typeof args === 'object' ? args : {};
 
   const handleKeyDown = useCallback((e) => {
     if (e.key === 'Escape') onReject(requestId);
@@ -188,49 +198,25 @@ export default function ApprovalDialog({ approval, onApprove, onReject }) {
 
   // ── Detect action type to render smart content ────────────────────────────
   const isTerminal = action === 'run_terminal';
-  const isFileWrite = action === 'write_file' || action === 'edit_file';
+  const isWrite    = action === 'write_file';
+  const isEdit     = action === 'edit_file';
   const isDelete   = action === 'delete_file';
+  const isFileWrite = isWrite || isEdit;
 
-  // Extract command / diff info from description string (best-effort parsing)
-  let commandStr = '';
-  let oldCode = '';
-  let newCode = '';
+  const commandStr = isTerminal ? String(a.command ?? '') : '';
+  const targetPath = String(a.path ?? '');
 
-  if (isTerminal) {
-    // description contains the command after the last colon
-    const m = description.match(/["']([^"']+)["']/) || description.match(/command[:\s]+(.+)/i);
-    commandStr = m ? m[1] : description;
+  // What the tool will actually do, straight from the model's arguments.
+  let previewBody = '';
+  if (isWrite) {
+    previewBody = String(a.content ?? '');
+  } else if (isEdit) {
+    previewBody = String(a.new_content ?? '');
   }
 
-  if (isFileWrite) {
-    // description may carry JSON payload embedded by the backend
-    // We try to extract old/new from the args the agent passed.
-    // Fallback: show raw description.
-    try {
-      const json = description.match(/\{[\s\S]*\}/);
-      if (json) {
-        const parsed = JSON.parse(json[0]);
-        oldCode = parsed.old_content ?? parsed.original ?? '';
-        newCode = parsed.content ?? parsed.new_content ?? parsed.new_content ?? '';
-      }
-    } catch (_) {}
-  }
-
-  // Extract file path for delete warning
-  let deletePath = '';
-  if (isDelete) {
-    try {
-      const json = description.match(/\{[\s\S]*\}/);
-      if (json) {
-        const parsed = JSON.parse(json[0]);
-        deletePath = parsed.path ?? '';
-      }
-    } catch (_) {}
-    if (!deletePath) {
-      const m = description.match(/['"]([^'"]+)['"]/);
-      deletePath = m ? m[1] : description;
-    }
-  }
+  const editRange = isEdit && a.start_line != null
+    ? `baris ${a.start_line}–${a.end_line}`
+    : '';
 
   const actionLabel = {
     write_file:   'Tulis File',
@@ -268,45 +254,46 @@ export default function ApprovalDialog({ approval, onApprove, onReject }) {
         {/* Delete warning */}
         {isDelete && (
           <div style={{
-            background: 'rgba(239,68,68,0.12)',
-            border: '2px solid var(--accent)',
+            background: 'rgba(239,68,68,0.10)',
+            border: '1px solid var(--danger)',
             borderRadius: '10px',
             padding: '16px 20px',
             marginBottom: '16px',
           }}>
-            <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--accent)', marginBottom: '10px' }}>
+            <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--danger)', marginBottom: '10px' }}>
               ⚠️ PERINGATAN: File ini akan dihapus secara permanen. Anda yakin?
             </div>
-            <div style={{
-              fontFamily: 'var(--font-mono)',
-              fontSize: '13px',
-              color: 'var(--text-primary)',
-              background: 'rgba(0,0,0,0.3)',
-              padding: '8px 12px',
-              borderRadius: '6px',
-              wordBreak: 'break-all',
-            }}>
-              {deletePath || description}
-            </div>
+            <div style={S.monoBox}>{targetPath || description}</div>
           </div>
         )}
 
-        {/* File diff view */}
-        {isFileWrite && oldCode && newCode ? (
+        {/* File change preview */}
+        {isFileWrite && (
           <>
-            <div style={S.label}><IconFile /> Perubahan Kode (merah = lama · hijau = baru)</div>
-            <div style={{ marginBottom: '16px' }}>
-              <DiffViewer oldText={oldCode} newText={newCode} />
+            <div style={S.label}>
+              <IconFile />
+              {isWrite
+                ? (targetPath ? `Tulis: ${targetPath}` : 'File yang akan ditulis')
+                : (targetPath ? `Edit: ${targetPath}${editRange ? ` · ${editRange}` : ''}` : 'Perubahan kode')}
+            </div>
+            <div style={{
+              maxHeight: '320px',
+              overflow: 'auto',
+              border: '1px solid var(--border)',
+              borderRadius: '8px',
+              marginBottom: '16px',
+            }}>
+              <DiffViewer oldText="" newText={previewBody} />
             </div>
           </>
-        ) : (
-          /* Fallback generic description */
-          !isTerminal && !isDelete && (
-            <>
-              <div style={S.label}><IconFile /> Deskripsi Tindakan</div>
-              <div style={S.descBox}>{description}</div>
-            </>
-          )
+        )}
+
+        {/* Fallback for actions with no dedicated preview */}
+        {!isTerminal && !isDelete && !isFileWrite && (
+          <>
+            <div style={S.label}><IconFile /> Deskripsi Tindakan</div>
+            <div style={S.descBox}>{description}</div>
+          </>
         )}
 
         {/* Buttons */}

@@ -25,7 +25,7 @@
   --on-accent:   #111113;   /* text/icon on a white button */
 
   --danger:      #ef4444;
-  --success:     var(--success);
+  --success:     #3fb950;
 
   --font-stack: 'Inter', system-ui, -apple-system, BlinkMacSystemFont,
                 'Segoe UI', sans-serif;
@@ -76,6 +76,10 @@ body {
 @keyframes cardSlideIn {
   from { opacity: 0; transform: translateY(-14px) scale(0.97); }
   to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes skeletonPulse {
+  0%, 100% { opacity: 0.45; }
+  50%      { opacity: 0.9; }
 }
 
 /* ── Utility classes ────────────────────────────────────────────────────── */

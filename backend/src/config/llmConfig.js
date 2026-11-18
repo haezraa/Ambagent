@@ -73,6 +73,7 @@ export function getProviders() {
       envKeys: [],
       defaultModel: process.env.MODEL_NAME || 'qwen2.5-coder:7b',
       models: [
+        'qwen3.5:4b',
         'qwen2.5-coder:7b',
         'qwen2.5-coder:14b',
         'qwen2.5-coder:32b',

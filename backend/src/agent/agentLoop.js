@@ -1,6 +1,6 @@
 import { callLLM }           from './llmClient.js';
 import { buildSystemPrompt } from './systemPrompt.js';
-import { checkAction }       from '../guardrails/enforcer.js';
+import { checkAction, resolveApprovalMode } from '../guardrails/enforcer.js';
 import {
   allToolDefinitions,
   executeTool as dispatchTool,
@@ -145,8 +145,11 @@ function hardInterceptToolCalls(content) {
  * @param {Array}    [options.history]    - Prior messages loaded from DB (full [OI] format).
  * @param {string}   [options.sessionId]  - If provided, every message is persisted to DB.
  * @param {Array}    [options.images]     - Image metadata [{ url, filename, mimeType }] for the user turn.
+ * @param {AbortSignal} [options.signal]  - Aborted when the client disconnects (Stop button).
+ * @param {'manual'|'smart'|'off'} [options.approvalMode] - Whether risky tools wait for a dialog.
  */
-export async function runAgentLoop({ message, images = [], projectRoot, emit, waitForApproval, history = [], sessionId = null, provider, model }) {
+export async function runAgentLoop({ message, images = [], projectRoot, emit, waitForApproval, history = [], sessionId = null, provider, model, signal, approvalMode = 'manual' }) {
+  const mode = resolveApprovalMode(approvalMode);
   const systemPrompt = buildSystemPrompt(projectRoot);
 
   const messages = [
@@ -174,12 +177,22 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
     iteration++;
     console.log(`[AgentLoop] Iteration ${iteration}/${MAX_ITERATIONS}`);
 
+    // Client pressed Stop — exit quietly; whatever already streamed stays put.
+    if (signal?.aborted) {
+      console.log('[AgentLoop] Aborted by client before iteration.');
+      return;
+    }
+
     emit('thinking', { content: `Step ${iteration}: Reasoning about the problem…` });
 
     let assistantMessage;
     try {
-      assistantMessage = await callLLM({ messages, tools: allToolDefinitions, provider, model });
+      assistantMessage = await callLLM({ messages, tools: allToolDefinitions, provider, model, signal });
     } catch (err) {
+      if (signal?.aborted || err.code === 'aborted' || err.name === 'AbortError') {
+        console.log('[AgentLoop] LLM call aborted by client.');
+        return;
+      }
       const errorText = `LLM call failed: ${err.message}`;
       // Persist as a UI-only error bubble (filtered out of getHistory).
       persist({ role: 'assistant', content: errorText, isError: true });
@@ -229,15 +242,16 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
 
         emit('tool_call', { tool: toolName, args: toolArgs });
 
-        const { safe, reason } = checkAction({ toolName, args: toolArgs });
+        const { requireApproval, reason } = checkAction({ toolName, args: toolArgs, approvalMode: mode });
         let toolResult;
 
-        if (!safe) {
+        if (requireApproval) {
           const requestId = crypto.randomUUID();
           const { approved } = await waitForApproval(
             requestId,
             toolName,
-            reason || `Tool "${toolName}" requires human approval.`
+            reason || `Tool "${toolName}" requires human approval.`,
+            toolArgs
           );
 
           if (!approved) {

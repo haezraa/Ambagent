@@ -5,6 +5,7 @@ import ApprovalDialog from './ApprovalDialog.jsx';
 import InputBox from './InputBox.jsx';
 import WorkspaceModal from './WorkspaceModal.jsx';
 import ModelModal from './ModelModal.jsx';
+import { APPROVAL_MODE_KEY, isValidApprovalMode } from '../utils/approvalMode.js';
 
 // Folder icon (SVG inline, thesvg.org style)
 const IconFolder = ({ size = 14 }) => (
@@ -22,6 +23,13 @@ const FallbackMark = ({ size = 40 }) => (
   </svg>
 );
 
+// Sidebar toggle (shown in the header only once the sidebar is collapsed)
+const IconSidebar = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/>
+  </svg>
+);
+
 const S = {
   container: { display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0, background: 'var(--bg-primary)' },
   header: {
@@ -32,6 +40,21 @@ const S = {
     display: 'flex',
     alignItems: 'center',
     gap: '10px',
+  },
+  sidebarToggle: {
+    flexShrink: 0,
+    width: '30px',
+    height: '30px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    background: 'transparent',
+    border: '1px solid var(--border)',
+    borderRadius: '8px',
+    color: 'var(--text-muted)',
+    cursor: 'pointer',
+    padding: 0,
+    transition: 'background 0.15s, color 0.15s',
   },
   headerTitle: {
     flex: 1,
@@ -89,6 +112,14 @@ const S = {
   },
   emptyInput: { width: '100%', maxWidth: '768px' },
   typingRow: { display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 4px', color: 'var(--text-muted)', fontSize: '13px' },
+  // Placeholder bars shown while a session's history loads.
+  skeletonRow: { padding: '8px 4px' },
+  skeletonBar: {
+    height: '13px',
+    borderRadius: '6px',
+    background: 'rgba(255,255,255,0.06)',
+    animation: 'skeletonPulse 1.4s ease-in-out infinite',
+  },
   inputWrap: {
     flexShrink: 0,
     padding: '8px 20px 18px',
@@ -97,9 +128,24 @@ const S = {
   inputInner: { width: '100%', maxWidth: '820px', margin: '0 auto' },
 };
 
-export default function ChatWindow({ sessionId, sessionTitle, projectPath, onWorkspaceChange, onSessionCreated }) {
-  const { messages, isLoading, pendingApproval, sendMessage, approveAction, loadHistory, shouldSkipHistoryLoad, setMessages } =
-    useChat({ sessionId, onSessionCreated });
+export default function ChatWindow({
+  sessionId, sessionTitle, projectPath, onWorkspaceChange, onSessionCreated, onAutoTitle,
+  sidebarCollapsed, onToggleSidebar,
+}) {
+  const [approvalMode, setApprovalMode] = useState(() => {
+    try {
+      const saved = localStorage.getItem(APPROVAL_MODE_KEY);
+      return isValidApprovalMode(saved) ? saved : 'manual';
+    } catch (_) {
+      return 'manual';
+    }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(APPROVAL_MODE_KEY, approvalMode); } catch (_) { /* private mode */ }
+  }, [approvalMode]);
+
+  const { messages, isLoading, isLoadingHistory, pendingApproval, sendMessage, stopGeneration, approveAction, loadHistory, shouldSkipHistoryLoad } =
+    useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode });
 
   const messagesEndRef = useRef(null);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -138,12 +184,11 @@ export default function ChatWindow({ sessionId, sessionTitle, projectPath, onWor
 
   // Load history when session switches — but never for a session this very
   // stream just created: the optimistic messages are the source of truth then.
+  // loadHistory clears and repopulates `messages` itself; clearing here too
+  // would cause an extra empty render (and a welcome-screen flash).
   useEffect(() => {
     if (shouldSkipHistoryLoad(sessionId)) return;
-    setMessages([]);
-    if (sessionId) {
-      loadHistory(sessionId);
-    }
+    loadHistory(sessionId);
   }, [sessionId]);
 
   // Auto-scroll
@@ -152,16 +197,24 @@ export default function ChatWindow({ sessionId, sessionTitle, projectPath, onWor
   }, [messages]);
 
   const lastMessage = messages[messages.length - 1];
-  const isEmpty = messages.length === 0;
+  // The welcome screen is a "this conversation is genuinely empty" signal, not
+  // a loading state — showing it mid-switch is what made it blink. While the
+  // history request is in flight we hold a neutral pane instead.
+  const showWelcome = messages.length === 0 && !isLoadingHistory && !isLoading;
+  const showHistorySkeleton = isLoadingHistory && messages.length === 0;
 
   const inputBox = (
     <InputBox
       onSend={(text, images) => sendMessage(text, images, draftProjectPath)}
+      onStop={stopGeneration}
       isLoading={isLoading}
       activeProvider={llm?.activeProvider}
       activeModel={llm?.activeModel}
       modelLabel={llmLabel}
       onOpenModelSettings={() => setModelOpen(true)}
+      approvalMode={approvalMode}
+      onApprovalModeChange={setApprovalMode}
+      mentionSource={{ sessionId, projectPath: effectiveProjectPath }}
     />
   );
 
@@ -169,6 +222,24 @@ export default function ChatWindow({ sessionId, sessionTitle, projectPath, onWor
     <div style={S.container}>
       {/* Header */}
       <div style={S.header}>
+        {sidebarCollapsed && (
+          <button
+            style={S.sidebarToggle}
+            onClick={onToggleSidebar}
+            title="Tampilkan sidebar"
+            aria-label="Tampilkan sidebar"
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = 'rgba(255,255,255,0.08)';
+              e.currentTarget.style.color = 'var(--text-primary)';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = 'transparent';
+              e.currentTarget.style.color = 'var(--text-muted)';
+            }}
+          >
+            <IconSidebar />
+          </button>
+        )}
         <span style={S.headerTitle}>{sessionTitle || 'Ambagent — Asisten Coding Aktif'}</span>
 
         {/* Workspace selector */}
@@ -192,7 +263,7 @@ export default function ChatWindow({ sessionId, sessionTitle, projectPath, onWor
         </button>
       </div>
 
-      {isEmpty ? (
+      {showWelcome ? (
         /* Centered welcome + input card */
         <div style={S.emptyArea}>
           <div style={S.emptyRow}>
@@ -210,6 +281,21 @@ export default function ChatWindow({ sessionId, sessionTitle, projectPath, onWor
           </div>
           <div style={S.emptyInput}>{inputBox}</div>
         </div>
+      ) : showHistorySkeleton ? (
+        /* Switched session: neutral pane while the history request resolves,
+           so the welcome screen never flashes in between. */
+        <>
+          <div style={S.messages}>
+            <div style={S.skeletonRow}><div style={{ ...S.skeletonBar, width: '42%' }} /></div>
+            <div style={S.skeletonRow}><div style={{ ...S.skeletonBar, width: '68%' }} /></div>
+            <div style={S.skeletonRow}><div style={{ ...S.skeletonBar, width: '55%' }} /></div>
+            <div ref={messagesEndRef} style={{ height: 1 }} />
+          </div>
+
+          <div style={S.inputWrap}>
+            <div style={S.inputInner}>{inputBox}</div>
+          </div>
+        </>
       ) : (
         <>
           <div style={S.messages}>

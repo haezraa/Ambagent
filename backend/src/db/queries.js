@@ -30,9 +30,68 @@ export async function listSessions() {
   return rows.map((r) => ({ ...r, is_pinned: Boolean(r.is_pinned) }));
 }
 
+/**
+ * Full-text-ish search over session titles and message contents.
+ * Empty query returns the normal list so the sidebar has one code path.
+ *
+ * @param {string} query
+ * @param {number} [limit]
+ */
+export async function searchSessions(query, limit = 30) {
+  const q = String(query || '').trim();
+  const db = getPool();
+
+  if (!q) return listSessions();
+
+  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+  const [rows] = await db.execute(
+    `SELECT s.id, s.title, s.project_path, s.is_pinned, s.created_at, s.updated_at,
+            (SELECT m.content
+               FROM messages m
+              WHERE m.session_id = s.id
+                AND m.role = 'user'
+                AND m.content LIKE ?
+              ORDER BY m.id ASC
+              LIMIT 1) AS snippet
+       FROM sessions s
+      WHERE s.title LIKE ?
+         OR EXISTS (
+              SELECT 1 FROM messages m2
+               WHERE m2.session_id = s.id
+                 AND m2.content LIKE ?
+            )
+      ORDER BY s.is_pinned DESC, s.updated_at DESC
+      LIMIT ${Number.isInteger(limit) && limit > 0 ? limit : 30}`,
+    [like, like, like]
+  );
+
+  return rows.map((r) => ({
+    ...r,
+    is_pinned: Boolean(r.is_pinned),
+    snippet: typeof r.snippet === 'string' ? r.snippet.slice(0, 120) : null,
+  }));
+}
+
 export async function updateSessionTitle(sessionId, title) {
   const db = getPool();
   await db.execute('UPDATE sessions SET title = ? WHERE id = ?', [title, sessionId]);
+}
+
+/**
+ * Rename a session only while it still carries the placeholder title, so a
+ * manual rename or an earlier auto-title is never overwritten.
+ * @returns {Promise<boolean>} true when the title was updated.
+ */
+export async function updateSessionTitleIfDefault(sessionId, title) {
+  const clean = String(title || '').trim();
+  if (!clean) return false;
+  const db = getPool();
+  const [result] = await db.execute(
+    'UPDATE sessions SET title = ? WHERE id = ? AND (title IS NULL OR title = ? OR title = ?)',
+    [clean, sessionId, 'New Chat', '']
+  );
+  return result.affectedRows > 0;
 }
 
 /** Pin / unpin a session so it sorts above the regular history list. */

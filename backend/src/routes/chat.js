@@ -3,11 +3,14 @@ import { runAgentLoop } from '../agent/agentLoop.js';
 import { defaultProjectRoot, resolveExistingDirectory } from '../config/projectRoot.js';
 import { getActiveConfig } from '../config/llmConfig.js';
 import { sanitizeImages } from '../config/uploads.js';
+import { resolveApprovalMode } from '../guardrails/enforcer.js';
 import {
   createSession,
   getSession,
   listSessions,
+  searchSessions,
   updateSessionTitle,
+  updateSessionTitleIfDefault,
   updateSessionPinned,
   deleteSession,
   saveRawMessage,
@@ -22,10 +25,11 @@ const approvalStore = new Map();
 
 // ── Session routes ────────────────────────────────────────────────────────────
 
-/** GET /api/sessions — list all sessions */
-chatRouter.get('/sessions', async (_req, res) => {
+/** GET /api/sessions — list all sessions; `?q=` searches titles + message text */
+chatRouter.get('/sessions', async (req, res) => {
   try {
-    const sessions = await listSessions();
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const sessions = q ? await searchSessions(q) : await listSessions();
     res.json(sessions);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -108,6 +112,7 @@ chatRouter.get('/sessions/:id/messages', async (req, res) => {
  */
 chatRouter.post('/chat', async (req, res) => {
   const { message } = req.body;
+  const approvalMode = resolveApprovalMode(req.body?.approvalMode);
   let { sessionId } = req.body;
 
   // ── Images (metadata only — files live in backend/uploads) ────────────────
@@ -140,8 +145,13 @@ chatRouter.post('/chat', async (req, res) => {
     res.write(`event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
+  // Aborted when the client goes away (Stop button closes the SSE stream).
+  // runAgentLoop and llmClient use it to cancel the in-flight provider request.
+  const abortController = new AbortController();
+
   // Clean up any pending approvals owned by this connection when it closes.
   res.on('close', () => {
+    abortController.abort();
     for (const id of ownedRequestIds) {
       if (approvalStore.has(id)) {
         console.warn(`[Approval] Client disconnected — auto-rejecting requestId=${id}`);
@@ -152,11 +162,11 @@ chatRouter.post('/chat', async (req, res) => {
     ownedRequestIds.clear();
   });
 
-  const waitForApproval = (requestId, action, description) => {
+  const waitForApproval = (requestId, action, description, args) => {
     return new Promise((resolve) => {
       ownedRequestIds.add(requestId);
       approvalStore.set(requestId, { resolve });
-      emit('approval_required', { action, description, requestId });
+      emit('approval_required', { action, description, args, requestId });
 
       // Safety timeout: auto-reject after 5 minutes to prevent hanging sessions.
       const timer = setTimeout(() => {
@@ -215,6 +225,19 @@ chatRouter.post('/chat', async (req, res) => {
     // Continue without DB if it's not available.
   }
 
+  // ── Auto-title: first message renames a still-untitled session ────────────
+  if (sessionRecord && (sessionRecord.title === 'New Chat' || !sessionRecord.title)) {
+    const autoTitle = userText.replace(/\s+/g, ' ').trim().slice(0, 45);
+    if (autoTitle) {
+      try {
+        const renamed = await updateSessionTitleIfDefault(sessionId, autoTitle);
+        if (renamed) emit('session_renamed', { sessionId, title: autoTitle });
+      } catch (err) {
+        console.warn('[Chat] Auto-title failed:', err.message);
+      }
+    }
+  }
+
   // ── Persist user message (raw format, images as metadata only) ────────────
   try {
     await saveRawMessage(sessionId, {
@@ -267,8 +290,16 @@ chatRouter.post('/chat', async (req, res) => {
       sessionId, // agent loop persists all intermediate messages itself
       provider: llmProvider,
       model   : llmModel,
+      signal  : abortController.signal,
+      approvalMode,
     });
   } catch (err) {
+    // A client-side stop is expected, not an error worth surfacing.
+    if (abortController.signal.aborted) {
+      console.log('[Chat] Stream aborted by client.');
+      if (!res.writableEnded) res.end();
+      return;
+    }
     console.error('[Chat] Agent loop error:', err);
     const errorText = err.message || 'An unexpected error occurred.';
     // Persist so the error survives Ctrl+R instead of leaving the turn unanswered.

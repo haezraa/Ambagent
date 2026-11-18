@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import SearchModal from './SearchModal.jsx';
 
 // ── Icons (raw SVG, thesvg.org style) ────────────────────────────────────────
 const IconPlus = () => (
@@ -9,6 +10,16 @@ const IconPlus = () => (
 const IconChat = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+  </svg>
+);
+const IconSidebarCollapse = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/>
+  </svg>
+);
+const IconSearch = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
   </svg>
 );
 const IconDots = () => (
@@ -26,8 +37,7 @@ const IconPencil = () => (
     <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>
   </svg>
 );
-const IconTrash = () => (
-  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+const IconTrash = () => (  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/>
   </svg>
 );
@@ -36,6 +46,8 @@ const S = {
   sidebar: {
     width: '248px',
     flexShrink: 0,
+    height: '100%',
+    alignSelf: 'stretch',
     backgroundColor: 'var(--bg-sidebar)',
     borderRight: '1px solid var(--border)',
     display: 'flex',
@@ -43,15 +55,32 @@ const S = {
     overflow: 'hidden',
   },
   brand: {
-    // Left padding smaller so the logo sits flush left, leaving room for a
-    // search button on the right later.
+    // Left padding smaller so the logo sits flush left, with the search button
+    // pushed to the far right edge.
     padding: '16px 16px 14px 12px',
     borderBottom: '1px solid var(--border)',
     display: 'flex',
     alignItems: 'center',
-    justifyContent: 'flex-start',
+    justifyContent: 'space-between',
+    gap: '8px',
   },
   logo: { height: '22px', width: 'auto', objectFit: 'contain', display: 'block' },
+  brandActions: { display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 },
+  searchBtn: {
+    flexShrink: 0,
+    width: '30px',
+    height: '30px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    background: 'transparent',
+    border: '1px solid var(--border)',
+    borderRadius: '8px',
+    color: 'var(--text-muted)',
+    cursor: 'pointer',
+    padding: 0,
+    transition: 'background 0.15s, color 0.15s, border-color 0.15s',
+  },
   newBtn: {
     margin: '12px',
     padding: '10px 12px',
@@ -209,13 +238,14 @@ const S = {
 
 export default function Sidebar({
   sessions, activeId, onNewChat, onSelectSession,
-  onRenameSession, onTogglePin, onDeleteSession,
+  onRenameSession, onTogglePin, onDeleteSession, onSearchSessions, onCollapse,
 }) {
   const [menuId, setMenuId] = useState(null);
   const [hoveredId, setHoveredId] = useState(null);
   const [renamingId, setRenamingId] = useState(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [confirmId, setConfirmId] = useState(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const rootRef = useRef(null);
 
   // Close the dropdown on any outside click.
@@ -227,6 +257,18 @@ export default function Sidebar({
     document.addEventListener('mousedown', onDocDown);
     return () => document.removeEventListener('mousedown', onDocDown);
   }, [menuId]);
+
+  // Ctrl+K / ⌘K opens the history search from anywhere in the app.
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
 
   const pinned = sessions.filter((s) => s.is_pinned);
   const rest = sessions.filter((s) => !s.is_pinned);
@@ -339,6 +381,44 @@ export default function Sidebar({
       {/* Logo already contains the wordmark — no extra text */}
       <div style={S.brand}>
         <img src="/ambagent-logo.svg" alt="Ambagent" style={S.logo} />
+        <div style={S.brandActions}>
+          <button
+            style={S.searchBtn}
+            onClick={() => setSearchOpen(true)}
+            title="Cari obrolan (Ctrl+K)"
+            aria-label="Cari obrolan"
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = 'rgba(255,255,255,0.08)';
+              e.currentTarget.style.color = 'var(--text-primary)';
+              e.currentTarget.style.borderColor = 'var(--border-strong)';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = 'transparent';
+              e.currentTarget.style.color = 'var(--text-muted)';
+              e.currentTarget.style.borderColor = 'var(--border)';
+            }}
+          >
+            <IconSearch />
+          </button>
+          <button
+            style={S.searchBtn}
+            onClick={onCollapse}
+            title="Sembunyikan sidebar"
+            aria-label="Sembunyikan sidebar"
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = 'rgba(255,255,255,0.08)';
+              e.currentTarget.style.color = 'var(--text-primary)';
+              e.currentTarget.style.borderColor = 'var(--border-strong)';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = 'transparent';
+              e.currentTarget.style.color = 'var(--text-muted)';
+              e.currentTarget.style.borderColor = 'var(--border)';
+            }}
+          >
+            <IconSidebarCollapse />
+          </button>
+        </div>
       </div>
 
       <button
@@ -400,6 +480,15 @@ export default function Sidebar({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Ctrl+K history search */}
+      {searchOpen && (
+        <SearchModal
+          onClose={() => setSearchOpen(false)}
+          onSearch={onSearchSessions}
+          onSelect={onSelectSession}
+        />
       )}
     </aside>
   );

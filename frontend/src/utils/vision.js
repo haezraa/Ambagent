@@ -20,7 +20,7 @@ export function supportsVision(providerId, model) {
     case 'deepseek':
       return false;                      // deepseek-chat / reasoner are text-only
     case 'ollama':
-      return /llava|vision|qwen2\.5-vl|qwen3-vl|minicpm-v|moondream|gemma3|llama3\.2-vision/.test(m);
+      return /qwen3\.5|qwen2\.5-?vl|qwen3-vl|llava|gemma3|minicpm-v|moondream|llama3\.2-vision|vision/.test(m);
     default:
       return /vision|-vl|llava|gemini|gpt-4o/.test(m);
   }

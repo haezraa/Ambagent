@@ -34,6 +34,27 @@ export function useSessions() {
     }
   }, []);
 
+  /**
+   * Search sessions by title + message content.
+   * An empty query resolves to the plain session list.
+   */
+  const searchSessions = useCallback(async (query) => {
+    const q = String(query || '').trim();
+    try {
+      const r = await fetch(q ? `${API}/sessions?q=${encodeURIComponent(q)}` : `${API}/sessions`);
+      const data = await r.json();
+      return Array.isArray(data) ? data : [];
+    } catch (err) {
+      console.error('[useSessions] search error:', err);
+      return [];
+    }
+  }, []);
+
+  /** Reflect a backend auto-title without a full list refetch. */
+  const applyAutoTitle = useCallback((id, title) => {
+    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title } : s)));
+  }, []);
+
   const renameSession = useCallback(async (id, title) => {
     const clean = String(title || '').trim();
     if (!clean) return;
@@ -110,6 +131,7 @@ export function useSessions() {
   return {
     sessions, activeId, loading,
     setActiveId, setLoading,
-    fetchSessions, createSession, renameSession, setPinned, deleteSession, updateWorkspace,
+    fetchSessions, searchSessions, applyAutoTitle,
+    createSession, renameSession, setPinned, deleteSession, updateWorkspace,
   };
 }

@@ -77,12 +77,10 @@ export async function initDb() {
     console.log('[DB] Migration applied: sessions.is_pinned added.');
   }
 
-  // Drop and recreate messages table to add raw_message column cleanly.
-  // All old data (without full tool context) is unusable anyway.
-  await db.execute(`DROP TABLE IF EXISTS messages`);
-
+  // ── messages ───────────────────────────────────────────────────────────────
+  // Additive migration only. Never DROP this table: it holds every conversation.
   await db.execute(`
-    CREATE TABLE messages (
+    CREATE TABLE IF NOT EXISTS messages (
       id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
       session_id  CHAR(36)        NOT NULL,
       role        ENUM('user','assistant','tool','system') NOT NULL,
@@ -94,5 +92,32 @@ export async function initDb() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
   `);
 
-  console.log('[DB] Schema ready (messages table recreated with raw_message column).');
+  // Legacy installs created `messages` without raw_message; add it in place so
+  // pre-existing rows survive the upgrade.
+  const [msgCols] = await db.execute(`
+    SELECT COLUMN_NAME
+      FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME   = 'messages'
+       AND COLUMN_NAME  = 'raw_message'
+  `);
+
+  if (msgCols.length === 0) {
+    await db.execute(`
+      ALTER TABLE messages
+        ADD COLUMN raw_message JSON NULL AFTER content
+    `);
+    // Backfill from the plain content column; rows without content stay unusable
+    // but the NOT NULL constraint would reject them, so the column stays nullable.
+    await db.execute(`
+      UPDATE messages
+         SET raw_message = JSON_OBJECT('role', role, 'content', content)
+       WHERE raw_message IS NULL
+    `);
+    console.log('[DB] Migration applied: messages.raw_message added.');
+  }
+
+  // Legacy rows predate `content` being nullable — keep it as-is, nothing to do.
+
+  console.log('[DB] Schema ready.');
 }

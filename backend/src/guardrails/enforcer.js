@@ -2,10 +2,17 @@ import path from 'path';
 import fs   from 'fs';
 
 // Tools that can run without approval.
-const SAFE_TOOLS = new Set(['read_file', 'search_files', 'list_directory']);
+const SAFE_TOOLS = new Set(['read_file', 'search_files', 'search_in_files', 'list_directory']);
 
 // Tools that require human approval before execution.
 export const APPROVAL_REQUIRED_TOOLS = new Set(['write_file', 'edit_file', 'run_terminal', 'delete_file']);
+
+export const APPROVAL_MODES = ['manual', 'smart', 'off'];
+
+/** Coerce anything the client sends into a known mode (default: manual). */
+export function resolveApprovalMode(mode) {
+  return APPROVAL_MODES.includes(mode) ? mode : 'manual';
+}
 
 // Suspicious patterns in arguments that flag even safe tools for review.
 const SUSPICIOUS_PATTERNS = [
@@ -21,22 +28,49 @@ const SUSPICIOUS_PATTERNS = [
 ];
 
 /**
- * Decides whether a tool call is safe to execute automatically.
- * Returns { safe: true } for tools that can run immediately,
- * or { safe: false, reason } for tools that need approval (or are blocked).
+ * Decides whether a tool call needs the approval dialog.
+ *
+ * `approvalMode` only controls the dialog. Path confinement (`validatePath`)
+ * and the "never delete the root" check live inside each tool and apply in
+ * EVERY mode, including 'off'.
+ *
+ * @returns {{ requireApproval: boolean, reason?: string }}
  */
-export function checkAction({ toolName, args }) {
-  // Approval-required tools are always flagged (not blocked, just need approval).
-  if (APPROVAL_REQUIRED_TOOLS.has(toolName)) {
+export function checkAction({ toolName, args, approvalMode = 'manual' }) {
+  const mode = resolveApprovalMode(approvalMode);
+
+  // Off: execute immediately. Workspace guards still run inside the tools.
+  if (mode === 'off') {
+    return { requireApproval: false, reason: 'Approval mode is off.' };
+  }
+
+  const risky = APPROVAL_REQUIRED_TOOLS.has(toolName);
+
+  if (mode === 'smart') {
+    if (toolName === 'write_file' || toolName === 'edit_file') {
+      return { requireApproval: false, reason: 'Auto-approved (smart): file edits are reviewable in chat.' };
+    }
+    if (toolName === 'delete_file') {
+      return { requireApproval: true, reason: 'delete_file is destructive — approval required (smart).' };
+    }
+    if (toolName === 'run_terminal') {
+      return terminalNeedsApproval(args?.command)
+        ? { requireApproval: true, reason: 'Command can modify or delete data — approval required (smart).' }
+        : { requireApproval: false, reason: 'Auto-approved (smart): safe dev command.' };
+    }
+  }
+
+  // Manual (and anything risky smart mode does not know about).
+  if (risky) {
     return {
-      safe: false,
+      requireApproval: true,
       reason: `Tool "${toolName}" requires human approval before execution.`,
     };
   }
 
   if (!SAFE_TOOLS.has(toolName)) {
     return {
-      safe: false,
+      requireApproval: true,
       reason: `Tool "${toolName}" is not in the whitelist.`,
     };
   }
@@ -45,13 +79,48 @@ export function checkAction({ toolName, args }) {
   for (const pattern of SUSPICIOUS_PATTERNS) {
     if (pattern.test(argsString)) {
       return {
-        safe: false,
+        requireApproval: true,
         reason: `Tool arguments contain suspicious keyword matching ${pattern}.`,
       };
     }
   }
 
-  return { safe: true };
+  return { requireApproval: false };
+}
+
+// ── Smart-mode terminal classification ───────────────────────────────────────
+// ponytail: allowlist of dev commands, no shell parser. Unknown command → ask.
+
+/** A command may run unattended only when its first word is in this allowlist. */
+const SAFE_COMMANDS = [
+  /^npm\s+(test|run\s+[\w:.-]+|install)\b/i,
+  /^node\b/i,
+  /^git\s+(status|diff|log)\b/i,
+  /^(ls|dir|pwd|echo|cat|type)\b/i,
+];
+
+const DANGEROUS_HEADS = new Set([
+  'rm', 'del', 'rmdir', 'rd', 'mv', 'move', 'sudo', 'chmod', 'chown',
+  'kill', 'taskkill', 'format', 'mkfs',
+]);
+
+const DANGEROUS_GIT = /\bgit\s+(reset|clean|push|checkout\s+--)/i;
+
+/** Chaining / pipes / subshells: each segment is judged on its own. */
+const CHAIN_SPLIT = /;|&&|\|\||\||&|\n|\$\(|`/;
+
+function segmentNeedsApproval(segment) {
+  const cmd = segment.trim();
+  if (!cmd) return false;
+  if (DANGEROUS_GIT.test(cmd)) return true;
+  const head = cmd.split(/\s+/)[0].toLowerCase().replace(/^["']|["']$/g, '');
+  if (DANGEROUS_HEADS.has(head)) return true;
+  return !SAFE_COMMANDS.some((re) => re.test(cmd));
+}
+
+function terminalNeedsApproval(command) {
+  if (typeof command !== 'string' || !command.trim()) return true;
+  return command.split(CHAIN_SPLIT).some(segmentNeedsApproval);
 }
 
 /**
