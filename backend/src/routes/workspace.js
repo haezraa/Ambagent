@@ -17,6 +17,7 @@ import fs      from 'fs';
 import path    from 'path';
 import { getSession, updateSessionWorkspace } from '../db/queries.js';
 import { defaultProjectRoot, resolveExistingDirectory, canonicalPath } from '../config/projectRoot.js';
+import { restoreSnapshot } from '../utils/snapshots.js';
 
 export const workspaceRouter = express.Router();
 
@@ -186,6 +187,20 @@ workspaceRouter.get('/fs/files', async (req, res) => {
     console.error('[FsFiles] scan failed:', err.message);
     return res.status(500).json({ error: `Gagal memindai workspace: ${err.message}` });
   }
+});
+
+// ── POST /api/fs/restore — undo one snapshot (1-click restore on a diff card) ─
+
+workspaceRouter.post('/fs/restore', async (req, res) => {
+  const { snapshotId } = req.body ?? {};
+  if (!snapshotId || typeof snapshotId !== 'string') {
+    return res.status(400).json({ error: 'snapshotId wajib diisi.' });
+  }
+
+  const out = await restoreSnapshot(snapshotId);
+  if (out.error) return res.status(400).json({ error: out.error });
+
+  return res.json(out);
 });
 
 // ── PATCH /api/sessions/:id/workspace ─────────────────────────────────────────

@@ -1,10 +1,13 @@
 import { callLLM }           from './llmClient.js';
 import { buildSystemPrompt } from './systemPrompt.js';
-import { checkAction, resolveApprovalMode } from '../guardrails/enforcer.js';
+import { checkAction, resolveApprovalMode, validatePath } from '../guardrails/enforcer.js';
 import {
   allToolDefinitions,
   executeTool as dispatchTool,
 } from '../tools/registry.js';
+import { createSnapshot } from '../utils/snapshots.js';
+import fs from 'fs';
+import path from 'path';
 import { saveRawMessage }    from '../db/queries.js';
 import crypto from 'crypto';
 
@@ -171,6 +174,43 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
     );
   };
 
+  // Tools whose effect must be undoable from the diff card.
+  const SNAPSHOT_TOOLS = new Set(['write_file', 'edit_file', 'delete_file']);
+
+  /**
+   * Snapshot the target file BEFORE the tool touches it.
+   * Runs after path validation and after approval, so a rejected call leaves
+   * no orphan snapshot. Failures never block the tool — they only lose undo.
+   */
+  const snapshotBefore = async (toolName, toolArgs) => {
+    if (!SNAPSHOT_TOOLS.has(toolName)) return null;
+
+    const { valid, resolvedPath, resolvedRoot } = validatePath(toolArgs?.path, projectRoot);
+    if (!valid) return null;
+
+    let previousContent = null;
+    try {
+      const stat = await fs.promises.stat(resolvedPath);
+      if (!stat.isFile()) return null;   // directories are not restorable
+      previousContent = await fs.promises.readFile(resolvedPath, 'utf8');
+    } catch (_) {
+      previousContent = null;            // new file
+    }
+
+    try {
+      const { snapshotId } = await createSnapshot({
+        projectRoot  : resolvedRoot,
+        relativePath : path.relative(resolvedRoot, resolvedPath).replace(/\\/g, '/'),
+        existedBefore: previousContent !== null,
+        previousContent,
+      });
+      return snapshotId;
+    } catch (err) {
+      console.warn('[AgentLoop] Snapshot failed:', err.message);
+      return null;
+    }
+  };
+
   let iteration = 0;
 
   while (iteration < MAX_ITERATIONS) {
@@ -245,6 +285,17 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
         const { requireApproval, reason } = checkAction({ toolName, args: toolArgs, approvalMode: mode });
         let toolResult;
 
+        // Single dispatch path: snapshot first, then run, then tag the result.
+        const execWithSnapshot = async () => {
+          const snapshotId = await snapshotBefore(toolName, toolArgs);
+          const result = await dispatchTool(toolName, toolArgs, projectRoot);
+          if (snapshotId && result && typeof result === 'object' && !result.error) {
+            if (result.diff) result.diff.snapshotId = snapshotId;
+            else result.snapshotId = snapshotId;
+          }
+          return result;
+        };
+
         if (requireApproval) {
           const requestId = crypto.randomUUID();
           const { approved } = await waitForApproval(
@@ -259,7 +310,7 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
             console.log(`[AgentLoop] Tool "${toolName}" rejected by user.`);
           } else {
             try {
-              toolResult = await dispatchTool(toolName, toolArgs, projectRoot);
+              toolResult = await execWithSnapshot();
               console.log(`[AgentLoop] Tool "${toolName}" executed after approval.`);
             } catch (err) {
               toolResult = { error: `Tool execution error: ${err.message}` };
@@ -267,7 +318,7 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
           }
         } else {
           try {
-            toolResult = await dispatchTool(toolName, toolArgs, projectRoot);
+            toolResult = await execWithSnapshot();
             console.log(`[AgentLoop] Tool "${toolName}" succeeded.`);
           } catch (err) {
             console.error(`[AgentLoop] Tool "${toolName}" threw:`, err.message);
