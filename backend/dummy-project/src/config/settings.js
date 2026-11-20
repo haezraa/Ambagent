@@ -1,3 +1,4 @@
+// checked by ambagent
 /**
  * dummy-project/src/config/settings.js
  * -------------------------------------

@@ -56,6 +56,7 @@ export async function executeTool(args, projectRoot) {
   return {
     success: true,
     path: relPath,
+    lineCount: content.split('\n').length,
     bytesWritten: Buffer.byteLength(content, 'utf8'),
     diff: {
       filePath: relPath,

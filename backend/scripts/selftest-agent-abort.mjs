@@ -14,12 +14,12 @@ const check = (label, ok, extra = '') => {
 import http from 'http';
 const server = http.createServer(() => { /* hold the connection open */ });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-process.env.OPENAI_BASE_URL = `http://127.0.0.1:${server.address().port}/v1`;
-process.env.OPENAI_API_KEY = 'test';
+process.env.GROQ_BASE_URL = `http://127.0.0.1:${server.address().port}/v1`;
+process.env.GROQ_API_KEY = 'test';
 
 const { saveSettings, getPublicSettings } = await import('../src/config/llmConfig.js');
 const before = getPublicSettings();
-saveSettings({ activeProvider: 'openai', activeModel: 'stub-model', apiKeys: { openai: 'test' } });
+saveSettings({ activeProvider: 'groq', activeModel: 'stub-model', apiKeys: { groq: 'test' } });
 
 const events = [];
 const controller = new AbortController();

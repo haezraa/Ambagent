@@ -9,6 +9,7 @@ import { initDb } from './db/connection.js';
 import { defaultProjectRoot } from './config/projectRoot.js';
 import { getActiveConfig } from './config/llmConfig.js';
 import { ensureUploadsDir } from './config/uploads.js';
+import { cleanupOldSnapshots } from './utils/snapshots.js';
 
 const app  = express();
 const PORT = process.env.PORT || 3001;
@@ -50,6 +51,16 @@ async function start() {
   } catch (err) {
     console.warn('[DB] Could not connect to MySQL — continuing without persistence.');
     console.warn('[DB]', err.message);
+  }
+
+  // Drop expired/surplus 1-click-restore snapshots so the data dir cannot grow forever.
+  try {
+    const swept = cleanupOldSnapshots();
+    if (swept.deletedOld || swept.deletedOverflow) {
+      console.log(`[Snapshots] Startup cleanup: ${swept.deletedOld} kedaluwarsa, ${swept.deletedOverflow} kelebihan dihapus (${swept.remaining} tersisa).`);
+    }
+  } catch (err) {
+    console.warn('[Snapshots] Startup cleanup gagal:', err.message);
   }
 
   app.listen(PORT, () => {

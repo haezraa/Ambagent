@@ -3,8 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
-import ToolCallTrace from './ToolCallTrace.jsx';
-import InlineDiffCard from './InlineDiffCard.jsx';
+import AgentTimeline from './AgentTimeline.jsx';
 
 const S = {
   wrapper: { display: 'flex', flexDirection: 'column', marginBottom: '22px', minWidth: 0 },
@@ -61,7 +60,7 @@ const CodeBlock = ({ inline, className, children, ...props }) => {
 };
 
 function MessageBubble({ message }) {
-  const { role, content, status, toolTrace, images, diffs } = message;
+  const { role, content, status, toolTrace, images, diffs, createdAt } = message;
   const [lightbox, setLightbox] = useState(null);
   const isUser = role === 'user';
   const isError = status === 'error';
@@ -71,14 +70,30 @@ function MessageBubble({ message }) {
   const hasTrace = Array.isArray(toolTrace) && toolTrace.length > 0;
   const hasDiffs = Array.isArray(diffs) && diffs.length > 0;
 
+  // The assistant answer body: a timeline node when steps exist above it, a
+  // plain block otherwise.
+  const answerBody = (
+    <div style={S.assistantBody}>
+      {isError ? (
+        <div style={S.errorText}>{content}</div>
+      ) : (
+        <div className="markdown-body">
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ code: CodeBlock }}>
+            {content || ' '}
+          </ReactMarkdown>
+          {isStreaming && <span className="blinking-cursor">▌</span>}
+        </div>
+      )}
+    </div>
+  );
+
   // An assistant turn with no text yet is not a bubble: show only its tool
-  // trace / diff cards while streaming, and nothing at all otherwise.
+  // timeline while streaming, and nothing at all otherwise.
   if (!isUser && !hasText) {
     if (!hasTrace && !hasDiffs) return null;
     return (
       <div style={{ ...S.wrapper, ...S.wrapperAssistant }} className="message-appear">
-        {hasTrace && <ToolCallTrace steps={toolTrace} />}
-        {hasDiffs && diffs.map((d, i) => <InlineDiffCard key={i} diff={d} />)}
+        <AgentTimeline steps={toolTrace} diffs={diffs} createdAt={createdAt} streaming={isStreaming} />
       </div>
     );
   }
@@ -104,22 +119,17 @@ function MessageBubble({ message }) {
           {content && <span>{content}</span>}
         </div>
       ) : (
-        <>
-          {hasTrace && <ToolCallTrace steps={toolTrace} />}
-          {hasDiffs && diffs.map((d, i) => <InlineDiffCard key={i} diff={d} />)}
-          <div style={S.assistantBody}>
-            {isError ? (
-              <div style={S.errorText}>{content}</div>
-            ) : (
-              <div className="markdown-body">
-                <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ code: CodeBlock }}>
-                  {content || ' '}
-                </ReactMarkdown>
-                {isStreaming && <span className="blinking-cursor">▌</span>}
-              </div>
-            )}
-          </div>
-        </>
+        hasTrace || hasDiffs ? (
+          <AgentTimeline
+            steps={toolTrace}
+            diffs={diffs}
+            createdAt={createdAt}
+            streaming={isStreaming}
+            answer={answerBody}
+          />
+        ) : (
+          answerBody
+        )
       )}
 
       {lightbox && (

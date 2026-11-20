@@ -1,4 +1,10 @@
+import { buildProjectRulesSection } from '../utils/projectRules.js';
+
 export function buildSystemPrompt(projectRoot) {
+  // Workspace rules (AMBAGENT.md / AGENTS.md) are appended as their own section
+  // when present — empty string otherwise, so the default prompt is unchanged.
+  const projectRules = buildProjectRulesSection(projectRoot);
+
   return `
 You are Ambagent, an ACTIVE EXECUTOR agent. You TAKE ACTION, you do not give instructions.
 
@@ -92,5 +98,5 @@ the outcome of an action before the tool result arrives.
 - Markdown only after all tool work is done and results confirmed.
 - Never include raw tool JSON in your text.
 - Keep responses short and factual.
-`.trim();
+${projectRules ? `\n---\n\n${projectRules}\n` : ''}`.trim();
 }

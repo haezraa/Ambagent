@@ -1,6 +1,7 @@
 import { getPool } from './connection.js';
 import crypto from 'crypto';
 import { defaultProjectRoot } from '../config/projectRoot.js';
+import { compactToolResult } from '../utils/toolSummary.js';
 
 // ── Sessions ──────────────────────────────────────────────────────────────────
 
@@ -179,9 +180,23 @@ export async function getUiHistory(sessionId) {
     [sessionId, 'system']
   );
 
+  return foldUiHistory(rows);
+}
+
+/**
+ * Fold raw `messages` rows into the bubbles the UI renders.
+ *
+ * Split out of the query so the shape a page reload gets can be checked without
+ * a live database.
+ *
+ * @param {Array<{id, role, content, raw_message, created_at}>} rows
+ */
+export function foldUiHistory(rows) {
   const out = [];
   let pendingCalls = [];   // tool calls awaiting the answer that used them
   let pendingDiffs = [];   // file diffs produced by those tool calls
+  const callNames = new Map();   // tool_call_id → tool name
+  const results = new Map();     // tool_call_id → compacted tool result
 
   for (const row of rows) {
     let raw = {};
@@ -191,10 +206,15 @@ export async function getUiHistory(sessionId) {
 
     if (row.role === 'tool') {
       // Tool payloads are trace detail, not bubbles — but a file diff belongs
-      // to the answer that produced it.
+      // to the answer that produced it, and the compacted result is what makes
+      // the timeline look identical after a reload (Bash output, line counts,
+      // snapshotId for the restore button).
       try {
         const result = typeof row.content === 'string' ? JSON.parse(row.content) : row.content;
         if (result?.diff?.diffLines?.length || result?.diff) pendingDiffs.push(result.diff);
+        if (raw.tool_call_id) {
+          results.set(raw.tool_call_id, compactToolResult(callNames.get(raw.tool_call_id), result));
+        }
       } catch { /* non-JSON tool output: nothing to show */ }
       continue;
     }
@@ -208,18 +228,27 @@ export async function getUiHistory(sessionId) {
         if (typeof args === 'string') {
           try { args = JSON.parse(args); } catch { /* keep the raw string */ }
         }
-        return { name: c?.function?.name || 'tool', args: args ?? {} };
+        const name = c?.function?.name || 'tool';
+        if (c?.id) callNames.set(c.id, name);
+        return { name, args: args ?? {}, ...(c?.id ? { id: c.id } : {}) };
       });
       pendingCalls.push(...mapped);
 
       // Intermediate step (no text) or an empty stray answer → not a bubble.
       if (!text) continue;
 
+      // Pair each call with its stored result; the id is the join key and is
+      // dropped again so the payload keeps its documented { name, args } shape.
+      const callsWithResults = pendingCalls.map(({ id, ...call }) => {
+        const result = id ? results.get(id) : null;
+        return result ? { ...call, result } : call;
+      });
+
       out.push({
         id: row.id,
         role: 'assistant',
         content: text,
-        ...(pendingCalls.length > 0 ? { toolCalls: pendingCalls } : {}),
+        ...(callsWithResults.length > 0 ? { toolCalls: callsWithResults } : {}),
         ...(pendingDiffs.length > 0 ? { diffs: pendingDiffs } : {}),
         ...(raw.isError ? { isError: true } : {}),
         created_at: row.created_at,

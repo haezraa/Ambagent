@@ -1,0 +1,127 @@
+/**
+ * Fold a message's raw tool trace into the flat node list the agent timeline
+ * renders.
+ *
+ * Two producers feed this:
+ *   - live SSE — separate `tool_call` and `tool_result` steps, each timestamped
+ *     with `at` (epoch ms) as it arrives;
+ *   - a reloaded history message — one call step that already carries its
+ *     compacted `result` (see backend/src/db/queries.js) and no timestamps.
+ */
+
+const KIND = {
+  run_terminal: 'bash', shell: 'bash', bash: 'bash',
+  read_file: 'read',
+  search_in_files: 'search', search_files: 'search', grep: 'search', glob: 'search',
+  list_directory: 'list', list: 'list', ls: 'list',
+  write_file: 'write', write: 'write',
+  edit_file: 'edit', edit: 'edit', patch: 'edit', multiedit: 'edit',
+  delete_file: 'delete', delete: 'delete', rm: 'delete',
+};
+
+const LABEL = {
+  bash: 'Bash', read: 'Read', search: 'Search', list: 'List',
+  write: 'Write', edit: 'Edit', delete: 'Delete',
+};
+
+const firstOf = (...vals) => vals.find((v) => v !== undefined && v !== null && v !== '') ?? null;
+
+function nodeFor(tool, args = {}, at = null) {
+  const kind = KIND[tool] || 'tool';
+  return {
+    kind,
+    tool,
+    label: LABEL[kind] || tool,
+    args: args || {},
+    at,
+    result: null,
+    error: null,
+    diff: null,
+    status: 'pending',
+  };
+}
+
+function attachResult(node, result, error) {
+  // A compacted result from history is `{ error }`; live results carry the full payload.
+  node.result = result ?? null;
+  node.error = error || result?.error || null;
+}
+
+/** Everything the row needs, resolved once so the render stays dumb. */
+function describe(node) {
+  const { args = {}, result, error } = node;
+  const diff = node.diff || result?.diff || null;
+  const path = firstOf(args.path, args.filePath, args.file_path, result?.path, result?.deleted);
+
+  return {
+    path,
+    diff,
+    snapshotId: firstOf(result?.snapshotId, result?.diff?.snapshotId, diff?.snapshotId),
+    input: firstOf(args.command, args.cmd, args.script),
+    output: firstOf(result?.stdout, result?.stderr, result?.output),
+    query: firstOf(args.query, args.pattern, args.search),
+    count: firstOf(result?.totalMatches, result?.count, result?.returned),
+    lineCount: firstOf(result?.lineCount, result?.diff?.addedLines),
+    added: firstOf(result?.added, result?.diff?.addedLines),
+    removed: firstOf(result?.removed, result?.diff?.removedLines),
+    totalLines: firstOf(result?.totalLines),
+    error,
+  };
+}
+
+/**
+ * @param {Array} trace  message.toolTrace
+ * @param {Array} diffs  message.diffs (history keeps diffs outside the trace)
+ * @param {number|null} now  epoch ms the message finished, for the last thought's duration
+ * @returns {Array} timeline nodes, oldest first
+ */
+export function buildTimeline(trace, diffs, now = null) {
+  const nodes = [];
+  let open = null;   // tool call still waiting for its result
+
+  for (const step of Array.isArray(trace) ? trace : []) {
+    if (step?.type === 'thinking') {
+      nodes.push({ kind: 'thought', text: String(step.content ?? ''), at: step.at ?? null });
+      continue;
+    }
+    if (step?.type === 'tool_call') {
+      const node = nodeFor(step.tool, step.args, step.at);
+      if (step.result) attachResult(node, step.result, step.error);
+      nodes.push(node);
+      open = node;
+      continue;
+    }
+    if (step?.type === 'tool_result') {
+      const node = open && open.tool === step.tool
+        ? open
+        : nodes.find((n) => n.kind !== 'thought' && n.kind !== 'diff' && n.tool === step.tool && !n.result);
+      if (!node) continue;   // result with no call (older rows): nothing to show
+      attachResult(node, step.result, step.error);
+      open = null;
+    }
+  }
+
+  // Match each noticed diff to the step that produced it; anything left over is
+  // rendered on its own so a diff is never silently dropped.
+  const left = Array.isArray(diffs) ? diffs.filter(Boolean).slice() : [];
+  for (const node of nodes) {
+    if (node.kind === 'thought' || node.diff || !node.args) continue;
+    const path = describe(node).path;
+    if (!path) continue;
+    const i = left.findIndex((d) => d.filePath === path || d.fileName === path);
+    if (i !== -1) { node.diff = left[i]; left.splice(i, 1); }
+  }
+  for (const diff of left) nodes.push({ kind: 'diff', tool: null, label: 'Diff', diff, result: null, error: null, status: 'done' });
+
+  for (const [i, node] of nodes.entries()) {
+    if (node.kind === 'thought') {
+      const end = nodes[i + 1]?.at ?? now;
+      if (node.at && end && end > node.at) node.seconds = Math.max(1, Math.round((end - node.at) / 1000));
+      continue;
+    }
+    node.view = describe(node);
+    node.status = node.error ? 'error' : node.result ? 'done' : (node.kind === 'diff' ? 'done' : 'running');
+  }
+
+  return nodes;
+}

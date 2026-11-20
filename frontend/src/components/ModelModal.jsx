@@ -151,6 +151,7 @@ export default function ModelModal({ onClose, onSaved }) {
   const [model, setModel]         = useState('');
   const [customMode, setCustom]   = useState(false);
   const [apiKey, setApiKey]       = useState('');
+  const [baseUrl, setBaseUrl]     = useState('');
   const [showKey, setShowKey]     = useState(false);
   const [loadError, setLoadError] = useState(null);
   const [testResult, setTestResult] = useState(null);
@@ -177,6 +178,7 @@ export default function ModelModal({ onClose, onSaved }) {
         const isPreset = active?.models?.includes(data.activeModel);
         setCustom(!isPreset);
         setModel(data.activeModel || active?.defaultModel || '');
+        setBaseUrl(active?.baseUrl || '');
       } catch (err) {
         if (!cancelled) setLoadError(err.message);
       }
@@ -199,7 +201,8 @@ export default function ModelModal({ onClose, onSaved }) {
     const next = settings.providers.find((p) => p.id === id);
     setProvider(id);
     setModel(next?.defaultModel || '');
-    setCustom(false);
+    setCustom(!next?.defaultModel);          // providers without a preset (custom) start in manual mode
+    setBaseUrl(next?.baseUrl || '');
     setApiKey('');
     setShowKey(false);
     setTestResult(null);
@@ -217,6 +220,7 @@ export default function ModelModal({ onClose, onSaved }) {
     try {
       const qs = new URLSearchParams({ provider: providerId });
       if (apiKey.trim()) qs.set('apiKey', apiKey.trim());
+      if (baseUrlDirty) qs.set('baseUrl', baseUrl.trim());
       const r = await fetch(`/api/settings/llm/models?${qs.toString()}`);
       const data = await r.json().catch(() => ({}));
       if (data.ok && Array.isArray(data.models)) {
@@ -260,7 +264,12 @@ export default function ModelModal({ onClose, onSaved }) {
       const r = await fetch('/api/settings/llm/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider: providerId, model: model.trim(), apiKey: apiKey.trim() || undefined }),
+        body: JSON.stringify({
+          provider: providerId,
+          model: model.trim(),
+          baseUrl: baseUrlDirty ? baseUrl.trim() : undefined,
+          apiKey: apiKey.trim() || undefined,
+        }),
       });
       const data = await r.json().catch(() => ({}));
       setTestResult(data);
@@ -280,6 +289,8 @@ export default function ModelModal({ onClose, onSaved }) {
         activeProvider: providerId,
         activeModel: model.trim(),
         apiKeys: apiKey.trim() ? { [providerId]: apiKey.trim() } : {},
+        // Only send Base URL when it differs from the effective default — empty string resets it.
+        baseUrls: baseUrlDirty ? { [providerId]: baseUrl.trim() } : {},
       };
       const r = await fetch('/api/settings/llm', {
         method: 'POST',
@@ -296,6 +307,10 @@ export default function ModelModal({ onClose, onSaved }) {
       setSaving(false);
     }
   };
+
+  // Providers without a key requirement (Ollama, custom endpoints) are allowed through.
+  const needsKey = Boolean(provider) && (provider.requiresKey || provider.optionalKey);
+  const baseUrlDirty = Boolean(provider) && baseUrl.trim() !== (provider.baseUrl || '');
 
   const canSave = Boolean(providerId) && model.trim().length > 0 && !saving;
   const keyMasked = provider?.apiKeyMasked;
@@ -344,13 +359,41 @@ export default function ModelModal({ onClose, onSaved }) {
                   >
                     <span style={S.providerLabel}>{p.label}</span>
                     <span style={S.providerMeta}>
-                      {p.requiresKey ? (p.apiKeySet ? 'API key tersimpan' : 'butuh API key') : 'tanpa API key'}
+                      {p.requiresKey
+                        ? (p.apiKeySet ? 'API key tersimpan' : 'butuh API key')
+                        : p.optionalKey
+                          ? (p.apiKeySet ? 'key tersimpan (opsional)' : 'key opsional')
+                          : 'tanpa API key'}
                     </span>
                   </button>
                 );
               })}
             </div>
             {provider?.note && <div style={S.hint}>{provider.note}</div>}
+
+            {/* Base URL — editable for every provider, persisted per provider */}
+            {provider && (
+              <>
+                <div style={S.label}>Base URL — {provider.label}</div>
+                <div style={S.row}>
+                  <input
+                    style={S.input}
+                    value={baseUrl}
+                    placeholder="https://.../v1"
+                    spellCheck={false}
+                    autoComplete="off"
+                    onChange={(e) => { setBaseUrl(e.target.value); setTestResult(null); setApiModels(null); }}
+                  />
+                </div>
+                <div style={S.hint}>
+                  {baseUrlDirty
+                    ? `Akan disimpan sebagai override untuk ${provider.id} saat menekan Simpan. Kosongkan untuk kembali ke default.`
+                    : (provider.baseUrlIsCustom
+                      ? 'Memakai override tersimpan. Kosongkan + Simpan untuk kembali ke default provider.'
+                      : 'Default provider — ubah bila memakai proxy/self-host, lalu Simpan.')}
+                </div>
+              </>
+            )}
 
             {/* Model */}
             <div style={S.label}>Model</div>
@@ -363,7 +406,7 @@ export default function ModelModal({ onClose, onSaved }) {
                 {modelOptions.map((m) => (
                   <option key={m} value={m} style={{ background: 'var(--bg-card)' }}>{m}</option>
                 ))}
-                <option value={CUSTOM} style={{ background: 'var(--bg-card)' }}>Custom model…</option>
+                <option value={CUSTOM} style={{ background: 'var(--bg-card)' }}>Custom model ID…</option>
               </select>
               <button
                 style={{ ...S.smallBtn, ...(loadingModels ? S.btnDisabled : {}) }}
@@ -389,9 +432,9 @@ export default function ModelModal({ onClose, onSaved }) {
             )}
 
             {/* API key */}
-            {provider?.requiresKey ? (
+            {needsKey ? (
               <>
-                <div style={S.label}>API Key — {provider.label}</div>
+                <div style={S.label}>API Key — {provider.label}{provider.optionalKey ? ' (opsional)' : ''}</div>
                 <div style={S.row}>
                   <div style={S.keyWrap}>
                     <input

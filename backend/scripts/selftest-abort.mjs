@@ -25,11 +25,11 @@ const server = http.createServer((req, res) => {
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
 
-process.env.OPENAI_BASE_URL = `http://127.0.0.1:${port}/v1`;
-process.env.OPENAI_API_KEY = 'test';
+process.env.GROQ_BASE_URL = `http://127.0.0.1:${port}/v1`;
+process.env.GROQ_API_KEY = 'test';
 
 const { saveSettings } = await import('../src/config/llmConfig.js');
-saveSettings({ activeProvider: 'openai', activeModel: 'stub-model', apiKeys: { openai: 'test' } });
+saveSettings({ activeProvider: 'groq', activeModel: 'stub-model', apiKeys: { groq: 'test' } });
 
 // ── Case 1: abort mid-flight ────────────────────────────────────────────────
 const controller = new AbortController();

@@ -368,12 +368,17 @@ chatRouter.post('/chat', async (req, res) => {
  * Persist an OpenCode turn in the same raw shape the native loop writes, so a
  * reload rebuilds the tool trace and the diff cards identically:
  * one `tool` row per result (its `diff` is picked up by `getUiHistory`) plus the
- * assistant answer carrying the tool calls.
+ * assistant answer carrying the tool calls. Call ids ride along so the rows can
+ * be paired again on reload.
  */
 async function persistOpencodeTurn(sessionId, out) {
   try {
     for (const result of out.toolResults) {
-      await saveRawMessage(sessionId, { role: 'tool', content: JSON.stringify(result) });
+      await saveRawMessage(sessionId, {
+        role: 'tool',
+        ...(result.id ? { tool_call_id: result.id } : {}),
+        content: JSON.stringify(result),
+      });
     }
     if (out.text?.trim()) {
       await saveRawMessage(sessionId, {
@@ -383,6 +388,7 @@ async function persistOpencodeTurn(sessionId, out) {
           ? {
               tool_calls: out.toolCalls.map((call) => ({
                 type: 'function',
+                ...(call.id ? { id: call.id } : {}),
                 function: { name: call.name, arguments: JSON.stringify(call.args ?? {}) },
               })),
             }

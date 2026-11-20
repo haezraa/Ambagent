@@ -28,6 +28,7 @@ import { createOpencodeClient } from '@opencode-ai/sdk/v2';
 
 import { getActiveConfig, resolveRequestConfig } from '../config/llmConfig.js';
 import { resolveUploadPath } from '../config/uploads.js';
+import { loadProjectRules } from '../utils/projectRules.js';
 import { checkAction, validatePath } from '../guardrails/enforcer.js';
 import { buildLineDiff } from '../utils/diff.js';
 import { createSnapshot } from '../utils/snapshots.js';
@@ -315,10 +316,18 @@ export async function runOpencodeTurn({
   const root = path.resolve(projectRoot);
   let server;
   let opencodeSessionId;
+  let pendingRules = null;
 
   try {
     server = await ensureServer(projectRoot);
-    opencodeSessionId = await ensureSession(server, sessionId);
+    const session = await ensureSession(server, sessionId);
+    opencodeSessionId = session.id;
+    if (session.isNew) {
+      // OpenCode v2.2.0 reads AGENTS.md from its cwd on its own; only AMBAGENT.md
+      // needs forwarding, and only on the first turn, so the rules are not
+      // repeated (and re-billed) on every prompt of the session.
+      pendingRules = loadProjectRules(root).ambagentMd;
+    }
   } catch (err) {
     // A server that died since the last turn must not poison this workspace:
     // drop the handle so the next turn spawns a fresh one instead of reusing
@@ -339,7 +348,7 @@ export async function runOpencodeTurn({
 
     // Raw POST: the generated SDK maps the body as `{ prompt: {...} }`, but the
     // running server takes the prompt fields flat (`{ text, files }`).
-    await ocPost(server, `/api/session/${opencodeSessionId}/prompt`, buildPrompt({ message, images }));
+    await ocPost(server, `/api/session/${opencodeSessionId}/prompt`, buildPrompt({ message, images, rules: pendingRules }));
 
     await turn.done;
     return {
@@ -360,7 +369,7 @@ export async function runOpencodeTurn({
 
 async function ensureSession(server, sessionId) {
   const cached = sessionId ? server.sessions.get(sessionId) : null;
-  if (cached) return cached;
+  if (cached) return { id: cached, isNew: false };
 
   const { data, error } = await server.client.v2.session.create({
     // No `id`/`title`: v2 dropped the title and generates its own `ses_…` id
@@ -373,7 +382,7 @@ async function ensureSession(server, sessionId) {
     throw new Error(`OpenCode session.create gagal: ${JSON.stringify(error ?? data).slice(0, 300)}`);
   }
   if (sessionId) server.sessions.set(sessionId, info.id);
-  return info.id;
+  return { id: info.id, isNew: true };
 }
 
 /** `"provider/model"` → the `ModelRef` v2 wants (`{ providerID, id }`). */
@@ -382,8 +391,17 @@ function parseModelRef(model) {
   return rest.length ? { providerID, id: rest.join('/') } : { id: providerID };
 }
 
-function buildPrompt({ message, images }) {
-  const parts = { text: message };
+/**
+ * Turn payload for `/api/session/:id/prompt`.
+ * `rules` (AMBAGENT.md content) is prefixed on the session's first prompt only:
+ * OpenCode v2.2.0 already picks up AGENTS.md from its working directory.
+ */
+function buildPrompt({ message, images, rules = null }) {
+  const parts = {
+    text: rules
+      ? `PROJECT-SPECIFIC INSTRUCTIONS (AMBAGENT.md) — berlaku untuk seluruh sesi ini:\n\n${rules}\n\n---\n\n${message}`
+      : message,
+  };
   const files = [];
   for (const img of images) {
     const absolute = resolveUploadPath(img.url);
@@ -485,7 +503,9 @@ async function handleEvent(turn, event) {
       turn.toolInputs.set(data.id, { tool: known?.tool, input: data.input || {} });
       const toolName = GUARD_TOOL[known?.tool] || known?.tool || 'tool';
       const args = guardArgs(known?.tool, data.input || {});
-      turn.toolCalls.push({ name: toolName, args });
+      // The call id is carried through to the persisted rows: it is the join key
+      // `foldUiHistory` uses to re-attach each result on reload.
+      turn.toolCalls.push({ name: toolName, args, id: data.id });
       turn.emit('tool_call', { tool: toolName, args });
       return;
     }
@@ -546,7 +566,7 @@ async function handleToolResult(turn, data, errorText) {
 
   if (errorText) {
     const result = { error: errorText };
-    turn.toolResults.push(result);
+    turn.toolResults.push({ ...result, id: data.id });
     turn.emit('tool_result', { tool: toolName, result, error: errorText });
     return;
   }
@@ -554,7 +574,7 @@ async function handleToolResult(turn, data, errorText) {
   const output = (data.content || []).filter((c) => c?.type === 'text').map((c) => c.text).join('\n')
     || (typeof data.structured === 'string' ? data.structured : '');
   const result = { output, ...(await diffFor(turn, input || {})) };
-  turn.toolResults.push(result);
+  turn.toolResults.push({ ...result, id: data.id });
   turn.emit('tool_result', { tool: toolName, result });
 }
 

@@ -1,0 +1,79 @@
+/**
+ * Compact a tool result down to the fields the agent timeline renders.
+ *
+ * `getUiHistory` folds these into the assistant bubble so a page reload draws
+ * the same steps as the live SSE stream. The live payload is fine to ship whole,
+ * but `read_file` returns up to 500 lines of file content — persisting that per
+ * row (and re-reading it on every reload) is pure waste, so each tool declares
+ * only what the UI shows.
+ */
+
+// ponytail: one cap for terminal output — raise it if a trace ever needs more.
+const MAX_TEXT = 4000;
+const MAX_ERROR = 500;
+
+const clip = (value, max = MAX_TEXT) =>
+  typeof value === 'string' && value.length > max ? `${value.slice(0, max)}\n… (dipotong)` : value;
+
+/**
+ * @param {string} toolName
+ * @param {object|null|undefined} result
+ * @returns {object|null} UI-sized result, or null when there was none
+ */
+export function compactToolResult(toolName, result) {
+  if (result == null) return null;
+  if (typeof result !== 'object') return { output: clip(String(result)) };
+  if (result.error) return { error: clip(String(result.error), MAX_ERROR) };
+
+  const snapshotId = result.snapshotId ?? result.diff?.snapshotId ?? null;
+  const path = result.path ?? result.deleted ?? null;
+
+  switch (toolName) {
+    case 'run_terminal':
+    case 'shell':
+      return {
+        success: result.success,
+        exitCode: result.exitCode,
+        command: result.command,
+        stdout: clip(result.stdout),
+        stderr: clip(result.stderr),
+        // The OpenCode engine reports terminal tools as a single `output` blob.
+        output: clip(result.output),
+      };
+
+    case 'read_file':
+      return { path, totalLines: result.totalLines, returnedLines: result.returnedLines };
+
+    case 'write_file':
+      return { path, lineCount: result.lineCount, bytesWritten: result.bytesWritten, snapshotId };
+
+    case 'edit_file':
+      return {
+        path,
+        totalLines: result.totalLines,
+        added: result.diff?.addedLines,
+        removed: result.diff?.removedLines,
+        snapshotId,
+      };
+
+    case 'delete_file':
+      return { path, deleted: result.deleted, type: result.type, snapshotId };
+
+    case 'search_in_files':
+    case 'search_files':
+      return {
+        query: result.query,
+        totalMatches: result.totalMatches,
+        returned: result.returned,
+        filesScanned: result.filesScanned,
+        truncated: result.truncated,
+      };
+
+    case 'list_directory':
+      return { path, count: result.count };
+
+    default:
+      // Unknown tool (another engine's vocabulary): keep the bits the trace can show.
+      return { path, snapshotId, output: clip(result.output ?? result.content) };
+  }
+}

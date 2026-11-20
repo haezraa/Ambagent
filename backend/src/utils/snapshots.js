@@ -25,6 +25,14 @@ export const SNAPSHOTS_DIR = path.join(BACKEND_ROOT, 'data', 'snapshots');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const SNAPSHOT_TTL_DAYS  = 7;   // override with SNAPSHOT_TTL_DAYS
+export const SNAPSHOT_MAX_COUNT = 200;
+const CLEANUP_THROTTLE_MS = 6 * 60 * 60 * 1000; // sweep at most once per 6 h
+
+let lastCleanupAt = 0;
+
 export function ensureSnapshotsDir() {
   fs.mkdirSync(SNAPSHOTS_DIR, { recursive: true });
   return SNAPSHOTS_DIR;
@@ -41,6 +49,7 @@ const bakFile  = (id) => path.join(SNAPSHOTS_DIR, `${id}.bak`);
  */
 export async function createSnapshot({ projectRoot, relativePath, existedBefore, previousContent }) {
   ensureSnapshotsDir();
+  throttledCleanup();
 
   const snapshotId = crypto.randomUUID();
   const meta = {
@@ -96,4 +105,109 @@ export async function restoreSnapshot(snapshotId) {
   } catch (err) {
     return { error: `Gagal memulihkan: ${err.message}` };
   }
+}
+
+// ── Auto-cleanup ────────────────────────────────────────────────────────────
+
+/** Age of one snapshot in ms: metadata `createdAt` first, `.json` mtime as fallback. */
+function snapshotAgeMs(id, base, now) {
+  let created = Number.NaN;
+  try {
+    created = Date.parse(JSON.parse(fs.readFileSync(path.join(base, `${id}.json`), 'utf8'))?.createdAt ?? '');
+  } catch (_) { /* unreadable/legacy metadata → fall back to mtime */ }
+
+  if (Number.isFinite(created)) return now - created;
+
+  try {
+    return now - fs.statSync(path.join(base, `${id}.json`)).mtimeMs;
+  } catch (_) {
+    return 0;
+  }
+}
+
+/**
+ * Delete expired / surplus snapshots.
+ *
+ * Only `<uuid>.json` (+ its `<uuid>.bak` when one exists) takes part — anything
+ * else in the directory is left untouched, and every path is rebuilt from the
+ * validated uuid instead of the directory listing, so a stray filename cannot
+ * aim the sweep somewhere else.
+ *
+ * @param {{ maxAgeDays?: number, maxSnapshots?: number, dir?: string }} [options]
+ * @returns {{ scanned: number, deletedOld: number, deletedOverflow: number, remaining: number }}
+ */
+export function cleanupOldSnapshots({ maxAgeDays, maxSnapshots = SNAPSHOT_MAX_COUNT, dir = SNAPSHOTS_DIR } = {}) {
+  const base   = path.resolve(dir);
+  const metaIn = (id) => path.join(base, `${id}.json`);
+  const bakIn  = (id) => path.join(base, `${id}.bak`);
+  const drop   = (id) => {
+    fs.rmSync(metaIn(id), { force: true });
+    fs.rmSync(bakIn(id),  { force: true });
+  };
+
+  const result = { scanned: 0, deletedOld: 0, deletedOverflow: 0, remaining: 0 };
+
+  let names;
+  try {
+    names = fs.readdirSync(base);
+  } catch (_) {
+    return result; // No snapshot directory yet: nothing to sweep.
+  }
+
+  const configuredDays = Number(maxAgeDays ?? process.env.SNAPSHOT_TTL_DAYS);
+  const ttlDays = Number.isFinite(configuredDays) && configuredDays > 0 ? configuredDays : SNAPSHOT_TTL_DAYS;
+  const ttlMs   = ttlDays * DAY_MS;
+
+  const now = Date.now();
+  const keep = [];
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const id = name.slice(0, -'.json'.length);
+    if (!UUID_RE.test(id)) continue;
+    if (path.dirname(metaIn(id)) !== base) continue; // paranoia: stay inside `base`
+    result.scanned += 1;
+
+    const ageMs = snapshotAgeMs(id, base, now);
+    if (ageMs > ttlMs) {
+      drop(id);
+      result.deletedOld += 1;
+    } else {
+      keep.push({ id, ageMs });
+    }
+  }
+
+  // Still too many: drop the oldest first until the cap holds.
+  keep.sort((a, b) => b.ageMs - a.ageMs);
+  while (keep.length > maxSnapshots) {
+    drop(keep.shift().id);
+    result.deletedOverflow += 1;
+  }
+
+  result.remaining = keep.length;
+  return result;
+}
+
+/** Sweep at most once per CLEANUP_THROTTLE_MS; failures never break a snapshot write. */
+function throttledCleanup() {
+  const now = Date.now();
+  if (now - lastCleanupAt < CLEANUP_THROTTLE_MS) return null;
+  lastCleanupAt = now;
+  try {
+    const result = cleanupOldSnapshots();
+    if (result.scanned) {
+      console.log(`[Snapshots] Cleanup: ${result.scanned} dipindai, ${result.deletedOld} kedaluwarsa, ${result.deletedOverflow} kelebihan, ${result.remaining} tersisa.`);
+    }
+    return result;
+  } catch (err) {
+    console.warn(`[Snapshots] Cleanup gagal: ${err.message}`);
+    return null;
+  }
+}
+
+/** Throttle timestamp (test hook). */
+export const cleanupThrottleAt = () => lastCleanupAt;
+
+/** Reset the throttle so the next createSnapshot sweeps immediately (test hook). */
+export function resetCleanupThrottle() {
+  lastCleanupAt = 0;
 }

@@ -6,6 +6,7 @@ import {
   executeTool as dispatchTool,
 } from '../tools/registry.js';
 import { createSnapshot } from '../utils/snapshots.js';
+import { loadProjectRules } from '../utils/projectRules.js';
 import fs from 'fs';
 import path from 'path';
 import { saveRawMessage }    from '../db/queries.js';
@@ -153,6 +154,12 @@ function hardInterceptToolCalls(content) {
  */
 export async function runAgentLoop({ message, images = [], projectRoot, emit, waitForApproval, history = [], sessionId = null, provider, model, signal, approvalMode = 'manual' }) {
   const mode = resolveApprovalMode(approvalMode);
+  // buildSystemPrompt appends the workspace rules section; log what was picked up
+  // so a silent miss (wrong root, file elsewhere) is visible in the console.
+  const projectRules = loadProjectRules(projectRoot);
+  if (projectRules.combinedText) {
+    console.log(`[AgentLoop] Project rules dimuat — AMBAGENT.md: ${projectRules.ambagentMd ? 'ya' : 'tidak'}, AGENTS.md: ${projectRules.agentsMd ? 'ya' : 'tidak'}.`);
+  }
   const systemPrompt = buildSystemPrompt(projectRoot);
 
   const messages = [

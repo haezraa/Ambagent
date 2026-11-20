@@ -29,7 +29,7 @@ settingsRouter.get('/settings/llm', (_req, res) => {
 // ── POST /api/settings/llm ────────────────────────────────────────────────────
 
 settingsRouter.post('/settings/llm', (req, res) => {
-  const { activeProvider, activeModel, apiKeys } = req.body ?? {};
+  const { activeProvider, activeModel, apiKeys, baseUrls } = req.body ?? {};
 
   if (activeProvider !== undefined && activeProvider !== null && typeof activeProvider !== 'string') {
     return res.status(400).json({ error: 'activeProvider harus berupa string.' });
@@ -40,8 +40,11 @@ settingsRouter.post('/settings/llm', (req, res) => {
   if (apiKeys !== undefined && apiKeys !== null && (typeof apiKeys !== 'object' || Array.isArray(apiKeys))) {
     return res.status(400).json({ error: 'apiKeys harus berupa object { providerId: "key" }.' });
   }
+  if (baseUrls !== undefined && baseUrls !== null && (typeof baseUrls !== 'object' || Array.isArray(baseUrls))) {
+    return res.status(400).json({ error: 'baseUrls harus berupa object { providerId: "https://..." }.' });
+  }
 
-  const result = saveSettings({ activeProvider, activeModel, apiKeys });
+  const result = saveSettings({ activeProvider, activeModel, apiKeys, baseUrls });
   if (!result.ok) {
     return res.status(result.status || 400).json({ error: result.error });
   }
@@ -54,7 +57,7 @@ settingsRouter.post('/settings/llm', (req, res) => {
 // ── POST /api/settings/llm/test ───────────────────────────────────────────────
 
 settingsRouter.post('/settings/llm/test', async (req, res) => {
-  const { provider, model, apiKey } = req.body ?? {};
+  const { provider, model, apiKey, baseUrl } = req.body ?? {};
 
   if (provider !== undefined && provider !== null && provider !== '') {
     if (typeof provider !== 'string' || !getProvider(provider)) {
@@ -67,10 +70,15 @@ settingsRouter.post('/settings/llm/test', async (req, res) => {
   if (apiKey !== undefined && apiKey !== null && typeof apiKey !== 'string') {
     return res.status(400).json({ ok: false, error: 'apiKey harus berupa string.' });
   }
+  if (baseUrl !== undefined && baseUrl !== null && typeof baseUrl !== 'string') {
+    return res.status(400).json({ ok: false, error: 'baseUrl harus berupa string.' });
+  }
 
   const result = await testConnection({
     provider: provider || undefined,
     model: model || undefined,
+    // Unsaved Base URL from the modal — lets the user probe a proxy before saving.
+    baseUrl: baseUrl || undefined,
     // Masked value from the UI means "use the saved key" — resolveRequestConfig ignores it.
     apiKey: apiKey || undefined,
   });
@@ -92,6 +100,7 @@ settingsRouter.post('/settings/llm/test', async (req, res) => {
 settingsRouter.get('/settings/llm/models', async (req, res) => {
   const provider = typeof req.query.provider === 'string' ? req.query.provider.trim() : '';
   const apiKey   = typeof req.query.apiKey === 'string' ? req.query.apiKey.trim() : '';
+  const baseUrl  = typeof req.query.baseUrl === 'string' ? req.query.baseUrl.trim() : '';
 
   if (provider && !getProvider(provider)) {
     return res.status(400).json({ ok: false, error: `Provider tidak dikenal: "${provider}".` });
@@ -99,6 +108,7 @@ settingsRouter.get('/settings/llm/models', async (req, res) => {
 
   const result = await listProviderModels({
     provider: provider || undefined,
+    baseUrl: baseUrl || undefined,
     apiKey: apiKey || undefined,
   });
 

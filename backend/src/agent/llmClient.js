@@ -367,8 +367,8 @@ export async function callLLM({ messages, tools = [], provider, model, stream = 
  * @returns {Promise<{ ok: boolean, provider?: string, model?: string, latencyMs?: number,
  *                     reply?: string, error?: string, status?: number|null, code?: string }>}
  */
-export async function testConnection({ provider, model, apiKey } = {}) {
-  const config = resolveRequestConfig({ providerId: provider, model, apiKey });
+export async function testConnection({ provider, model, apiKey, baseUrl } = {}) {
+  const config = resolveRequestConfig({ providerId: provider, model, apiKey, baseUrl });
   if (!config.ok) {
     return {
       ok: false,
@@ -467,14 +467,15 @@ export async function testConnection({ provider, model, apiKey } = {}) {
 
 /**
  * Ask the provider which models the current API key can actually use.
- * GET <base>/models — Gemini's [OI] layer, [OI], OpenRouter, DeepSeek and
- * Ollama all expose this sibling endpoint.
+ * GET <base>/models — Gemini's [OI] layer, OpenRouter, Ollama and every
+ * OpenAI-compatible provider in llmConfig (Groq, Cerebras, NVIDIA, ...) expose
+ * this sibling endpoint.
  *
  * @returns {Promise<{ ok: boolean, provider?: string, url?: string, models?: string[],
  *                     error?: string, status?: number|null, code?: string, providerBody?: string }>}
  */
-export async function listProviderModels({ provider, apiKey } = {}) {
-  const config = resolveRequestConfig({ providerId: provider, apiKey });
+export async function listProviderModels({ provider, apiKey, baseUrl } = {}) {
+  const config = resolveRequestConfig({ providerId: provider, apiKey, baseUrl });
   if (!config.ok) {
     return {
       ok: false,
@@ -528,7 +529,7 @@ export async function listProviderModels({ provider, apiKey } = {}) {
       };
     }
 
-    // [OI]/OpenRouter/DeepSeek/Ollama → { data: [{ id }] }
+    // [OI]/OpenRouter/Groq/Ollama → { data: [{ id }] }
     // Gemini native shape        → { models: [{ name: "models/gemini-…" }] }
     const list = Array.isArray(data.data) ? data.data
       : Array.isArray(data.models) ? data.models

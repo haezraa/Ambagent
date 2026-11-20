@@ -92,11 +92,19 @@ export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode
         content: m.content ?? '',
         images: Array.isArray(m.images) ? m.images : [],
         status: m.isError ? 'error' : 'complete',
-        // Intermediate tool steps are folded into this bubble by the backend.
+        // Intermediate tool steps are folded into this bubble by the backend,
+        // each call already carrying its compacted result.
         toolTrace: Array.isArray(m.toolCalls)
-          ? m.toolCalls.map((c) => ({ type: 'tool_call', tool: c.name, args: c.args }))
+          ? m.toolCalls.map((c) => ({
+              type: 'tool_call',
+              tool: c.name,
+              args: c.args,
+              result: c.result ?? null,
+              error: c.result?.error ?? null,
+            }))
           : [],
         diffs: Array.isArray(m.diffs) ? m.diffs : [],
+        createdAt: m.created_at ?? null,
       }));
       setMessages(mapped);
     } catch (err) {
@@ -127,14 +135,14 @@ export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode
     const userId = crypto.randomUUID();
     setMessages((prev) => [
       ...prev,
-      { id: userId, role: 'user', content: trimmed, images, status: 'complete', toolTrace: [] },
+      { id: userId, role: 'user', content: trimmed, images, status: 'complete', toolTrace: [], createdAt: Date.now() },
     ]);
 
     const assistantId = crypto.randomUUID();
     streamingMsgId.current = assistantId;
     setMessages((prev) => [
       ...prev,
-      { id: assistantId, role: 'assistant', content: '', status: 'streaming', toolTrace: [] },
+      { id: assistantId, role: 'assistant', content: '', status: 'streaming', toolTrace: [], createdAt: Date.now() },
     ]);
     setLoading(true);
     stoppedByUserRef.current = false;
@@ -194,14 +202,16 @@ export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode
             case 'thinking':
               updateMessage(msgId, (msg) => ({
                 ...msg,
-                toolTrace: [...msg.toolTrace, { type: 'thinking', content: data.content }],
+                // `at` lets the timeline show how long the model thought before
+                // the next step arrived.
+                toolTrace: [...msg.toolTrace, { type: 'thinking', content: data.content, at: Date.now() }],
               }));
               break;
 
             case 'tool_call':
               updateMessage(msgId, (msg) => ({
                 ...msg,
-                toolTrace: [...msg.toolTrace, { type: 'tool_call', tool: data.tool, args: data.args }],
+                toolTrace: [...msg.toolTrace, { type: 'tool_call', tool: data.tool, args: data.args, at: Date.now() }],
               }));
               break;
 

@@ -15,7 +15,8 @@ import { fileURLToPath } from 'url';
 const __dirname   = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_DIR = path.resolve(__dirname, '..', '..');           // backend/
 const DATA_DIR    = path.join(PROJECT_DIR, 'data');
-const SETTINGS_FILE = path.join(DATA_DIR, 'llm-settings.json');
+// Overridable so self-tests can run against a throw-away settings file.
+const SETTINGS_FILE = process.env.LLM_SETTINGS_FILE || path.join(DATA_DIR, 'llm-settings.json');
 
 // ── Base-URL helpers ─────────────────────────────────────────────────────────
 
@@ -28,7 +29,7 @@ function normalizeOpenAiBase(url, fallback) {
   return `${raw}/v1`;
 }
 
-/** Providers with an explicit, non-`/v1` base (Gemini, DeepSeek) are used as-is. */
+/** Providers with an explicit, non-`/v1` base (Gemini, GitHub Models) are used as-is. */
 function trimBase(url, fallback) {
   const raw = (url || fallback || '').trim().replace(/\/+$/, '');
   if (!raw) return fallback;
@@ -43,7 +44,11 @@ function trimBase(url, fallback) {
 export function normalizeBaseUrl(url) {
   let base = String(url || '').trim().replace(/\/+$/, '');
   base = base.replace(/(\/chat\/completions)+$/i, '');
-  base = base.replace(/\/openai\/v1$/i, '/openai');
+  // Gemini's OpenAI layer only: `.../v1beta/openai/v1` is the classic 404.
+  // Every other host keeps its path verbatim — Groq's `/openai/v1` is correct.
+  if (/^https?:\/\/generativelanguage\.googleapis\.com/i.test(base)) {
+    base = base.replace(/\/openai\/v1$/i, '/openai');
+  }
   return base.replace(/\/+$/, '');
 }
 
@@ -121,24 +126,125 @@ export function getProviders() {
       note: 'Banyak model gratis (suffix `:free`). Rate limit harian per akun.',
     },
     {
-      id: 'deepseek',
-      label: 'DeepSeek',
-      baseUrl: trimBase(process.env.DEEPSEEK_BASE_URL, 'https://api.deepseek.com'),
+      id: 'github',
+      label: 'GitHub Models',
+      baseUrl: baseUrlFor('github', trimBase(process.env.GITHUB_MODELS_BASE_URL, 'https://models.inference.ai.azure.com')),
       requiresKey: true,
-      envKeys: ['DEEPSEEK_API_KEY'],
-      defaultModel: 'deepseek-chat',
-      models: ['deepseek-chat', 'deepseek-reasoner'],
-      note: 'API resmi DeepSeek (berbayar, murah).',
+      envKeys: ['GITHUB_MODELS_API_KEY', 'GITHUB_TOKEN'],
+      defaultModel: 'gpt-4o-mini',
+      models: [
+        'gpt-4o-mini',
+        'gpt-4o',
+        'gpt-4.1-mini',
+        'Llama-3.3-70B-Instruct',
+        'Mistral-large-2411',
+        'DeepSeek-V3-0324',
+        'Phi-4',
+      ],
+      note: 'Free tier dengan Personal Access Token GitHub (scope `models:read`). Struktur /models di sini berbeda dari OpenAI standar — pakai "Custom model ID" bila daftar tidak muncul.',
     },
     {
-      id: 'openai',
-      label: '[OI]',
-      baseUrl: trimBase(process.env.OPENAI_BASE_URL, 'https://api.openai.com/v1'),
+      id: 'groq',
+      label: 'Groq',
+      baseUrl: baseUrlFor('groq', trimBase(process.env.GROQ_BASE_URL, 'https://api.groq.com/openai/v1')),
       requiresKey: true,
-      envKeys: ['OPENAI_API_KEY'],
-      defaultModel: 'gpt-4o-mini',
-      models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1'],
-      note: 'API resmi [OI] (berbayar).',
+      envKeys: ['GROQ_API_KEY'],
+      defaultModel: 'llama-3.3-70b-versatile',
+      models: [
+        'llama-3.3-70b-versatile',
+        'llama-3.1-8b-instant',
+        'openai/gpt-oss-120b',
+        'openai/gpt-oss-20b',
+        'qwen/qwen3-32b',
+        'moonshotai/kimi-k2-instruct',
+      ],
+      note: 'Free tier (rate limit harian). Model di daftar ini mendukung tool-calling.',
+    },
+    {
+      id: 'cerebras',
+      label: 'Cerebras',
+      baseUrl: baseUrlFor('cerebras', trimBase(process.env.CEREBRAS_BASE_URL, 'https://api.cerebras.ai/v1')),
+      requiresKey: true,
+      envKeys: ['CEREBRAS_API_KEY'],
+      defaultModel: 'llama-3.3-70b',
+      models: ['llama-3.3-70b', 'llama3.1-8b', 'qwen-3-32b', 'qwen-3-coder-480b', 'gpt-oss-120b'],
+      note: 'Free tier harian. Inferensi tercepat — model di daftar ini mendukung tool-calling.',
+    },
+    {
+      id: 'mistral',
+      label: 'Mistral AI',
+      baseUrl: baseUrlFor('mistral', trimBase(process.env.MISTRAL_BASE_URL, 'https://api.mistral.ai/v1')),
+      requiresKey: true,
+      envKeys: ['MISTRAL_API_KEY'],
+      defaultModel: 'mistral-small-latest',
+      models: [
+        'mistral-small-latest',
+        'mistral-medium-latest',
+        'mistral-large-latest',
+        'codestral-latest',
+        'devstral-small-latest',
+        'ministral-8b-latest',
+      ],
+      note: 'Free tier "Experiment" (rate limit ketat). Small/Medium/Large + Codestral mendukung tool-calling.',
+    },
+    {
+      id: 'nvidia',
+      label: 'NVIDIA NIM',
+      baseUrl: baseUrlFor('nvidia', trimBase(process.env.NVIDIA_BASE_URL, 'https://integrate.api.nvidia.com/v1')),
+      requiresKey: true,
+      envKeys: ['NVIDIA_API_KEY', 'NVIDIA_NIM_API_KEY'],
+      defaultModel: 'meta/llama-3.3-70b-instruct',
+      models: [
+        'meta/llama-3.3-70b-instruct',
+        'meta/llama-3.1-70b-instruct',
+        'qwen/qwen2.5-coder-32b-instruct',
+        'mistralai/mistral-small-24b-instruct',
+        'openai/gpt-oss-120b',
+        'deepseek-ai/deepseek-r1',
+      ],
+      note: 'Free kredit lewat build.nvidia.com (key `nvapi-...`). Banyak model di sini mendukung tool-calling.',
+    },
+    {
+      id: 'sambanova',
+      label: 'SambaNova Cloud',
+      baseUrl: baseUrlFor('sambanova', trimBase(process.env.SAMBANOVA_BASE_URL, 'https://api.sambanova.ai/v1')),
+      requiresKey: true,
+      envKeys: ['SAMBANOVA_API_KEY'],
+      defaultModel: 'Meta-Llama-3.3-70B-Instruct',
+      models: [
+        'Meta-Llama-3.3-70B-Instruct',
+        'Meta-Llama-3.1-8B-Instruct',
+        'DeepSeek-V3-0324',
+        'Qwen3-32B',
+        'gpt-oss-120b',
+      ],
+      note: 'Free tier (rate limit per menit). Llama/Qwen/gpt-oss di sini mendukung tool-calling.',
+    },
+    {
+      id: 'nous',
+      label: 'Nous Research',
+      baseUrl: baseUrlFor('nous', trimBase(process.env.NOUS_BASE_URL, 'https://inference-api.nousresearch.com/v1')),
+      requiresKey: true,
+      envKeys: ['NOUS_API_KEY', 'NOUSRESEARCH_API_KEY'],
+      defaultModel: 'NousResearch/Hermes-4-70B',
+      models: [
+        'NousResearch/Hermes-4-70B',
+        'NousResearch/Hermes-4-405B',
+        'Hermes-4-70B',
+        'DeepHermes-3-Llama-3-8B-Preview',
+      ],
+      note: 'Portal Nous (free tier). Hermes 4 mendukung tool-calling.',
+    },
+    {
+      id: 'custom',
+      label: 'Custom (OpenAI-Compatible)',
+      baseUrl: baseUrlFor('custom', trimBase(process.env.CUSTOM_BASE_URL, '')),
+      requiresKey: false,
+      optionalKey: true,
+      envKeys: ['CUSTOM_API_KEY'],
+      defaultModel: '',
+      models: [],
+      note: 'Endpoint OpenAI-compatible apa pun (vLLM, LM Studio, LiteLLM, proxy). Isi Base URL + model manual; API key opsional.',
     },
   ];
 }
@@ -172,9 +278,10 @@ function readSettingsFile() {
       activeProvider: typeof parsed.activeProvider === 'string' ? parsed.activeProvider : null,
       activeModel   : typeof parsed.activeModel === 'string' ? parsed.activeModel : null,
       apiKeys       : (parsed.apiKeys && typeof parsed.apiKeys === 'object') ? parsed.apiKeys : {},
+      baseUrls      : (parsed.baseUrls && typeof parsed.baseUrls === 'object' && !Array.isArray(parsed.baseUrls)) ? parsed.baseUrls : {},
     };
   } catch (_) {
-    return { activeProvider: null, activeModel: null, apiKeys: {} };
+    return { activeProvider: null, activeModel: null, apiKeys: {}, baseUrls: {} };
   }
 }
 
@@ -183,10 +290,21 @@ function writeSettingsFile(settings) {
   fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2), { encoding: 'utf8', mode: 0o600 });
 }
 
+/** Saved per-provider Base URL overrides (`{ providerId: url }`). */
+function readBaseUrlOverrides() {
+  return readSettingsFile().baseUrls;
+}
+
+/** Effective base URL: saved override → env/default, always canonicalised. */
+function baseUrlFor(providerId, fallback) {
+  const saved = readBaseUrlOverrides()[providerId];
+  return typeof saved === 'string' && saved.trim() !== '' ? normalizeBaseUrl(saved) : fallback;
+}
+
 /** Raw key for a provider: saved file first, then env fallback. */
 export function getApiKey(providerId) {
   const provider = getProvider(providerId);
-  if (!provider || !provider.requiresKey) return null;
+  if (!provider || (!provider.requiresKey && !provider.optionalKey)) return null;
 
   const saved = readSettingsFile().apiKeys?.[providerId];
   if (typeof saved === 'string' && saved.trim() !== '') return saved.trim();
@@ -235,7 +353,7 @@ export function getActiveConfig() {
  * @param {string} [opts.model]        - override model
  * @param {string} [opts.apiKey]       - override key (used by the test endpoint)
  */
-export function resolveRequestConfig({ providerId, model, apiKey } = {}) {
+export function resolveRequestConfig({ providerId, model, apiKey, baseUrl } = {}) {
   const active = getActiveConfig();
   const id = providerId || active.providerId;
   const provider = getProvider(id);
@@ -247,6 +365,21 @@ export function resolveRequestConfig({ providerId, model, apiKey } = {}) {
   const resolvedModel = (model || (id === active.providerId ? active.model : provider.defaultModel) || provider.defaultModel).trim();
   if (!resolvedModel) {
     return { ok: false, error: 'Nama model kosong. Pilih model atau isi nama model custom.', providerId: id, provider };
+  }
+
+  // A Base URL typed in the settings modal (not saved yet) wins over the default,
+  // so "Tes Koneksi"/"Muat model" can probe a proxy before it is persisted.
+  const override = baseUrl === undefined || baseUrl === null ? '' : String(baseUrl).trim();
+  const base = normalizeBaseUrl(override || provider.baseUrl);
+  if (!base) {
+    return {
+      ok: false,
+      status: 400,
+      providerId: id,
+      provider,
+      model: resolvedModel,
+      error: `Base URL untuk ${provider.label} belum diisi. Isi kolom Base URL di pengaturan model.`,
+    };
   }
 
   const key = apiKey !== undefined && apiKey !== null && !isMaskedValue(apiKey) && String(apiKey).trim() !== ''
@@ -269,9 +402,9 @@ export function resolveRequestConfig({ providerId, model, apiKey } = {}) {
     providerId: id,
     provider,
     model: resolvedModel,
-    baseUrl: normalizeBaseUrl(provider.baseUrl),
-    url: buildChatCompletionsUrl(provider.baseUrl),
-    modelsUrl: buildModelsUrl(provider.baseUrl),
+    baseUrl: base,
+    url: buildChatCompletionsUrl(base),
+    modelsUrl: buildModelsUrl(base),
     apiKey: key,
     extraHeaders: provider.extraHeaders || {},
   };
@@ -289,13 +422,16 @@ export function getPublicSettings() {
       id: p.id,
       label: p.label,
       requiresKey: p.requiresKey,
+      optionalKey: Boolean(p.optionalKey),
       defaultModel: p.defaultModel,
       models: p.models,
       note: p.note || null,
       chatUrl: buildChatCompletionsUrl(p.baseUrl),
       modelsUrl: buildModelsUrl(p.baseUrl),
-      apiKeyMasked: p.requiresKey ? maskApiKey(p.id) : null,
-      apiKeySet: p.requiresKey ? Boolean(getApiKey(p.id)) : true,
+      baseUrl: p.baseUrl,
+      baseUrlIsCustom: Boolean(readBaseUrlOverrides()[p.id]),
+      apiKeyMasked: (p.requiresKey || p.optionalKey) ? maskApiKey(p.id) : null,
+      apiKeySet: (p.requiresKey || p.optionalKey) ? Boolean(getApiKey(p.id)) : true,
     })),
   };
 }
@@ -305,7 +441,7 @@ export function getPublicSettings() {
  * Keys are only overwritten by a new, non-masked string — the UI sends back the
  * masked value, which must never replace the real secret.
  */
-export function saveSettings({ activeProvider, activeModel, apiKeys } = {}) {
+export function saveSettings({ activeProvider, activeModel, apiKeys, baseUrls } = {}) {
   const current = readSettingsFile();
   const providers = getProviders();
 
@@ -334,6 +470,25 @@ export function saveSettings({ activeProvider, activeModel, apiKeys } = {}) {
       const trimmed = value.trim();
       if (trimmed === '' || isMaskedValue(trimmed)) continue;
       current.apiKeys[providerId] = trimmed;
+    }
+  }
+
+  if (baseUrls && typeof baseUrls === 'object' && !Array.isArray(baseUrls)) {
+    for (const [providerId, value] of Object.entries(baseUrls)) {
+      const provider = getProvider(providerId);
+      if (!provider) {
+        return { ok: false, status: 400, error: `Provider tidak dikenal pada baseUrls: "${providerId}".` };
+      }
+      if (value === null || value === undefined) continue;       // no change
+      if (typeof value !== 'string') {
+        return { ok: false, status: 400, error: `baseUrls["${providerId}"] harus berupa string.` };
+      }
+      const trimmed = value.trim();
+      if (trimmed === '') { delete current.baseUrls[providerId]; continue; }   // empty = back to default
+      if (!/^https?:\/\//i.test(trimmed)) {
+        return { ok: false, status: 400, error: `Base URL "${trimmed}" harus diawali http:// atau https://.` };
+      }
+      current.baseUrls[providerId] = normalizeBaseUrl(trimmed);
     }
   }
 

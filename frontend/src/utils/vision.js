@@ -13,12 +13,22 @@ export function supportsVision(providerId, model) {
   switch (id) {
     case 'gemini':
       return true;                       // 2.x/3.x flash & pro are multimodal
-    case 'openai':
-      return /gpt-4o|gpt-4\.1|gpt-5|o3|o4/.test(m);
     case 'openrouter':
       return /vision|-vl|gemini|gpt-4o|gpt-4\.1|gpt-5|claude|qwen.*vl|llava|pixtral|internvl/.test(m);
-    case 'deepseek':
-      return false;                      // deepseek-chat / reasoner are text-only
+    case 'github':
+      return /gpt-4o|gpt-4\.1|gpt-5|phi-4|llama-3\.2/.test(m);
+    case 'groq':
+      return /llama-4|llama-3\.2|vision|maverick|scout/.test(m);
+    case 'mistral':
+      return /pixtral|vision|magistral|mistral-medium|mistral-large/.test(m);
+    case 'nvidia':
+      return /vision|-vl|llava|nemotron|pixtral/.test(m);
+    case 'sambanova':
+      return /llama-4|vision|-vl/.test(m);
+    case 'nous':
+      return /vision|-vl/.test(m);
+    case 'cerebras':
+      return false;                      // text-only lineup
     case 'ollama':
       return /qwen3\.5|qwen2\.5-?vl|qwen3-vl|llava|gemma3|minicpm-v|moondream|llama3\.2-vision|vision/.test(m);
     default:
