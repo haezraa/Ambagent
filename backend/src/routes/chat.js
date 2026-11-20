@@ -1,5 +1,6 @@
 import express from 'express';
 import { runAgentLoop } from '../agent/agentLoop.js';
+import { isOpencodeAvailable, runOpencodeTurn } from '../agent/opencodeBridge.js';
 import { defaultProjectRoot, resolveExistingDirectory } from '../config/projectRoot.js';
 import { getActiveConfig } from '../config/llmConfig.js';
 import { sanitizeImages } from '../config/uploads.js';
@@ -279,20 +280,67 @@ chatRouter.post('/chat', async (req, res) => {
 
   // ── Run agent loop ────────────────────────────────────────────────────────
   const { providerId: llmProvider, model: llmModel } = getActiveConfig();
+
+  const runNativeLoop = () => runAgentLoop({
+    message: userText,
+    images,
+    projectRoot,
+    emit,
+    waitForApproval,
+    history,
+    sessionId, // agent loop persists all intermediate messages itself
+    provider: llmProvider,
+    model   : llmModel,
+    signal  : abortController.signal,
+    approvalMode,
+  });
+
+  // ── Engine: OpenCode by default, native agentLoop as the fallback ─────────
+  const explicitEngine = ['opencode', 'native'].includes(req.body?.engine) ? req.body.engine : null;
+  const requestedEngine = explicitEngine
+    ?? (process.env.AGENT_ENGINE === 'native' ? 'native' : 'opencode');
+
+  let engine = requestedEngine;
+  if (engine === 'opencode' && !explicitEngine) {
+    const readiness = await isOpencodeAvailable(projectRoot);
+    if (!readiness.available) {
+      console.warn(`[Chat] Engine OpenCode tidak siap (${readiness.reason}) — memakai agent loop native.`);
+      engine = 'native';
+    }
+  }
+
   try {
-    await runAgentLoop({
-      message: userText,
-      images,
-      projectRoot,
-      emit,
-      waitForApproval,
-      history,
-      sessionId, // agent loop persists all intermediate messages itself
-      provider: llmProvider,
-      model   : llmModel,
-      signal  : abortController.signal,
-      approvalMode,
-    });
+    if (engine === 'opencode') {
+      // Nothing has reached the browser until a token or a tool card is emitted,
+      // so a turn that dies before that (server gone, prompt rejected) can still
+      // be replayed by the native loop without the user seeing two answers.
+      let produced = false;
+      const trackedEmit = (type, payload) => {
+        if (type === 'token' || type === 'tool_call' || type === 'tool_result') produced = true;
+        emit(type, payload);
+      };
+
+      try {
+        const out = await runOpencodeTurn({
+          message: userText,
+          images,
+          projectRoot,
+          emit: trackedEmit,
+          waitForApproval,
+          sessionId,
+          signal: abortController.signal,
+          approvalMode,
+        });
+        await persistOpencodeTurn(sessionId, out);
+      } catch (err) {
+        // An explicitly requested engine keeps its error visible.
+        if (explicitEngine || produced || abortController.signal.aborted) throw err;
+        console.warn(`[Chat] Engine OpenCode gagal (${err.message}) — beralih ke agent loop native.`);
+        await runNativeLoop();
+      }
+    } else {
+      await runNativeLoop();
+    }
   } catch (err) {
     // A client-side stop is expected, not an error worth surfacing.
     if (abortController.signal.aborted) {
@@ -313,6 +361,39 @@ chatRouter.post('/chat', async (req, res) => {
 
   if (!res.writableEnded) res.end();
 });
+
+// ── OpenCode engine persistence ───────────────────────────────────────────────
+
+/**
+ * Persist an OpenCode turn in the same raw shape the native loop writes, so a
+ * reload rebuilds the tool trace and the diff cards identically:
+ * one `tool` row per result (its `diff` is picked up by `getUiHistory`) plus the
+ * assistant answer carrying the tool calls.
+ */
+async function persistOpencodeTurn(sessionId, out) {
+  try {
+    for (const result of out.toolResults) {
+      await saveRawMessage(sessionId, { role: 'tool', content: JSON.stringify(result) });
+    }
+    if (out.text?.trim()) {
+      await saveRawMessage(sessionId, {
+        role: 'assistant',
+        content: out.text,
+        ...(out.toolCalls.length > 0
+          ? {
+              tool_calls: out.toolCalls.map((call) => ({
+                type: 'function',
+                function: { name: call.name, arguments: JSON.stringify(call.args ?? {}) },
+              })),
+            }
+          : {}),
+      });
+    }
+  } catch (err) {
+    // Persistence is best-effort — a DB outage must not fail a finished answer.
+    console.warn('[Chat] Could not persist OpenCode turn:', err.message);
+  }
+}
 
 // ── Approval ──────────────────────────────────────────────────────────────────
 

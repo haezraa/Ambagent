@@ -1,0 +1,695 @@
+/**
+ * src/agent/opencodeBridge.js
+ * ---------------------------
+ * OpenCode (`@opencode-ai/sdk`) as an alternative Ambagent agent engine.
+ *
+ * Contract: it emits exactly the SSE events `agentLoop.js` emits, with the same
+ * payload shapes, so neither the frontend (`useChat.js`, `InlineDiffCard.jsx`)
+ * nor the `/api/chat` route changes behaviour:
+ *
+ *   thinking {content} · tool_call {tool,args} · tool_result {tool,result,error?}
+ *   approval_required {action,description,args,requestId} · token {content}
+ *   done {fullContent} · error {message}
+ *
+ * Responsibilities split:
+ *   - OpenCode owns the loop, the model call and its own built-in tools.
+ *   - Ambagent keeps the guardrail policy (`enforcer.js`), the pre-write
+ *     snapshots (`snapshots.js`) and the `+N −M` diff card.
+ *
+ * One OpenCode server per workspace (projectRoot) is reused across turns; the
+ * Ambagent session id maps to an OpenCode session created on its first turn.
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { createOpencodeClient } from '@opencode-ai/sdk/v2';
+
+import { getActiveConfig, resolveRequestConfig } from '../config/llmConfig.js';
+import { resolveUploadPath } from '../config/uploads.js';
+import { checkAction, validatePath } from '../guardrails/enforcer.js';
+import { buildLineDiff } from '../utils/diff.js';
+import { createSnapshot } from '../utils/snapshots.js';
+
+/**
+ * OpenCode built-in tool name → Ambagent guardrail tool name.
+ *
+ * v2 names the terminal tool `shell` (v1 called it `bash`) and the file tools
+ * `read`/`write`/`edit`/`list`/`glob`/`grep` — verified against a live
+ * `opencode serve` 2.2.0 by reading every `session.tool.input.started` frame.
+ */
+const GUARD_TOOL = {
+  write    : 'write_file',
+  edit     : 'edit_file',
+  patch    : 'edit_file',
+  multiedit: 'edit_file',
+  shell    : 'run_terminal',
+  bash     : 'run_terminal',   // older servers
+  read     : 'read_file',
+  glob     : 'search_files',
+  grep     : 'search_in_files',
+  list     : 'list_directory',
+};
+
+
+/** Tools whose target file is snapshotted so the UI can offer "Pulihkan". */
+const SNAPSHOT_TOOLS = new Set(['write_file', 'edit_file', 'delete_file']);
+
+const STARTUP_TIMEOUT_MS = Number(process.env.OPENCODE_STARTUP_TIMEOUT_MS || 30000);
+/** Watchdog: a turn that never reaches `session.idle` must not hang the SSE. */
+const TURN_TIMEOUT_MS = Number(process.env.OPENCODE_TURN_TIMEOUT_MS || 30 * 60 * 1000);
+
+/** projectRoot → { root, url, close, client, model, sessions, turns } */
+const servers = new Map();
+
+// ── Server lifecycle ─────────────────────────────────────────────────────────
+
+/**
+ * Declare the Ambagent provider to OpenCode.
+ *
+ * OpenCode keeps its own provider registry, so the configured base URL + key are
+ * registered as one OpenAI-compatible provider instead of guessing which
+ * built-in provider id matches `llm-settings.json`.
+ */
+function buildServerConfig() {
+  const { providerId, model } = getActiveConfig();
+  const req = resolveRequestConfig({ providerId, model });
+  if (!req.ok) throw new Error(req.error || `Konfigurasi provider "${providerId}" tidak valid.`);
+
+  return {
+    config: {
+      provider: {
+        [providerId]: {
+          npm     : '@ai-sdk/openai-compatible',
+          name    : 'Ambagent',
+          options : { baseURL: req.baseUrl, apiKey: req.apiKey || 'no-key' },
+          models  : { [req.model]: { name: req.model } },
+        },
+      },
+      model      : `${providerId}/${req.model}`,
+      // Always 'ask': the permission event is the hook Ambagent uses to snapshot
+      // the file and to apply `manual`/`smart`/`off` itself.
+      permission : { edit: 'ask', bash: 'ask', webfetch: 'ask' },
+      // ponytail: no `logLevel` — the SDK forwards it verbatim as --log-level and
+      // the released CLI only accepts lowercase values, which aborts the launch.
+    },
+    modelRef: `${providerId}/${req.model}`,
+  };
+}
+
+/**
+ * The password `opencode serve` protects every `/api/*` route with (HTTP Basic,
+ * user `opencode`). Ours when we spawn the server, the existing one when we are
+ * pointed at a server someone else started.
+ */
+function serverPassword() {
+  return process.env.OPENCODE_SERVER_PASSWORD || crypto.randomBytes(16).toString('hex');
+}
+
+/**
+ * Spawn `opencode serve` ourselves.
+ *
+ * The SDK's own `createOpencodeServer` only accepts the stdout line
+ * `opencode server listening …`, while the released CLI v2 prints
+ * `server listening on http://…` — it waits for a line that never comes and
+ * times out. It never reads the `server password …` line either.
+ */
+function spawnOpencodeServer(projectRoot, config, password) {
+  return new Promise((resolve, reject) => {
+    const bin = process.env.OPENCODE_BIN || 'opencode';
+    const child = spawn(bin, ['serve', '--hostname=127.0.0.1', '--port=0'], {
+      // The server's own `cwd` IS its workspace (`/api/location` reports it), so
+      // one server per workspace keeps every turn inside its own projectRoot.
+      cwd      : projectRoot,
+      env      : { ...process.env, PATH: childPath(), OPENCODE_SERVER_PASSWORD: password, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
+      shell    : process.platform === 'win32',
+      windowsHide: true,
+      stdio    : ['ignore', 'pipe', 'pipe'],
+    });
+
+    let settled = false;
+    let stderr = '';
+    const finish = (fn) => { if (!settled) { settled = true; clearTimeout(timer); fn(); } };
+    const timer = setTimeout(() => {
+      finish(() => {
+        try { child.kill(); } catch { /* already gone */ }
+        reject(new Error(`opencode serve tidak siap dalam ${STARTUP_TIMEOUT_MS}ms${stderr ? `: ${stderr.slice(-300)}` : ''}`));
+      });
+    }, STARTUP_TIMEOUT_MS);
+
+    const onLine = (line) => {
+      // `server password <pw>` is only printed when we did not set the env var.
+      const pwLine = line.match(/server password\s+(\S+)/i);
+      if (pwLine) password = pwLine[1];
+      const url = line.match(/listening on (https?:\/\/\S+)/i);
+      if (url) {
+        return finish(() => resolve({
+          url: url[1].replace(/\/$/, ''),
+          password,
+          close: () => { try { child.kill(); } catch { /* already gone */ } },
+        }));
+      }
+    };
+
+    const feed = (buf) => {
+      for (const line of buf.toString().split('\n')) if (line.trim()) onLine(line.trim());
+    };
+
+    child.stdout.on('data', feed);
+    child.stderr.on('data', (buf) => { stderr += buf.toString(); feed(buf); });
+    child.on('error', (err) => finish(() => reject(new Error(`opencode serve gagal dijalankan: ${err.message}`))));
+    child.on('exit', (code) => finish(() => reject(new Error(`opencode serve keluar dengan kode ${code}${stderr ? `: ${stderr.slice(-300)}` : ''}`))));
+  });
+}
+
+/**
+ * `PATH` for the server, minus Windows' `WindowsApps` stub dirs.
+ * A `git` resolved there is an AppContainer alias the child cannot spawn
+ * (`EPERM: uv_spawn`), which makes `opencode serve` fail every project route.
+ */
+function childPath() {
+  const sep = process.platform === 'win32' ? ';' : ':';
+  return (process.env.PATH || '').split(sep).filter((p) => !/windowsapps/i.test(p)).join(sep);
+}
+
+/** HTTP Basic header for a spawned server (v2 protects every `/api/*` route). */
+function authHeaders(server) {
+  return server.password
+    ? { Authorization: `Basic ${Buffer.from(`opencode:${server.password}`).toString('base64')}` }
+    : {};
+}
+
+/** Raw POST for the routes the generated SDK cannot express (see call sites). */
+async function ocPost(server, pathname, body) {
+  const res = await fetch(`${server.url}${pathname}`, {
+    method : 'POST',
+    headers: { 'content-type': 'application/json', ...authHeaders(server) },
+    body   : JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`OpenCode ${pathname} → ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  return res.json().catch(() => ({}));
+}
+
+/**
+ * One server per workspace, started on first use and reused afterwards.
+ * `OPENCODE_SERVER_URL` points the bridge at an already-running server
+ * (shared daemon, or a stub in the self-test) instead of spawning one.
+ */
+async function ensureServer(projectRoot) {
+  const root = path.resolve(projectRoot);
+  let server = servers.get(root);
+  if (server?.ready) return server;
+  if (server?.starting) return server.starting;
+
+  const entry = { root, sessions: new Map(), turns: new Map(), ready: false };
+
+  entry.starting = (async () => {
+    const external = (process.env.OPENCODE_SERVER_URL || '').trim();
+    const { config, modelRef } = buildServerConfig();
+
+    if (external) {
+      entry.url = external;
+      entry.password = process.env.OPENCODE_SERVER_PASSWORD || '';
+      entry.close = () => {};
+    } else {
+      entry.password = serverPassword();
+      const started = await spawnOpencodeServer(root, config, entry.password);
+      entry.url = started.url;
+      entry.password = started.password;
+      entry.close = started.close;
+    }
+
+    entry.model = modelRef;
+    entry.client = createOpencodeClient({
+      baseUrl: entry.url,
+      headers: authHeaders(entry),
+      directory: root,
+    });
+
+    // Health probe: a server that boots but cannot answer its own location route
+    // would only fail later, mid-turn, after the browser saw a partial stream.
+    // (A missing/incorrect password shows up here as 401 too.)
+    const probe = await entry.client.v2.location.get({ location: { directory: root } });
+    if (probe.error) {
+      throw new Error(`OpenCode server di ${entry.url} menolak /api/location: ${JSON.stringify(probe.error).slice(0, 200)}`);
+    }
+
+    entry.ready = true;
+    startEventPump(entry);
+    console.log(`[OpencodeBridge] Server siap untuk ${root} → ${entry.url} (model ${entry.model})`);
+    return entry;
+  })();
+
+  servers.set(root, entry);
+
+  try {
+    return await entry.starting;
+  } catch (err) {
+    servers.delete(root);
+    try { entry.close?.(); } catch { /* already gone */ }
+    throw err;
+  }
+}
+
+/** Cheap readiness check used by `chat.js` before choosing the engine. */
+export async function isOpencodeAvailable(projectRoot) {
+  try {
+    await ensureServer(projectRoot);
+    return { available: true };
+  } catch (err) {
+    return { available: false, reason: err.message };
+  }
+}
+
+/** Stop every spawned server (shutdown + self-test teardown). */
+export async function closeOpencodeServers() {
+  for (const entry of servers.values()) {
+    try { entry.close?.(); } catch { /* already gone */ }
+  }
+  servers.clear();
+}
+
+// ── Event pump: one subscription per server, fanned out per session ──────────
+
+function startEventPump(server) {
+  server.pump = (async () => {
+    const { stream } = await server.client.v2.event.subscribe();
+    for await (const event of stream) {
+      const sessionID = eventSessionId(event);
+      const turn = sessionID ? server.turns.get(sessionID) : null;
+      if (turn) {
+        // Serialise per turn: a `tool_result` (which re-reads the file for its
+        // diff) must be emitted before the trailing `session.idle` resolves the
+        // turn, and turns must not block each other.
+        turn.queue = turn.queue
+          .then(() => handleEvent(turn, event))
+          .catch((err) => console.warn('[OpencodeBridge] Event handler failed:', err.message));
+      } else if (event?.type === 'server.connected') {
+        console.log(`[OpencodeBridge] Event stream aktif (${server.url}).`);
+      }
+    }
+  })().catch((err) => {
+    console.warn(`[OpencodeBridge] Event stream berhenti: ${err.message}`);
+  });
+}
+
+/** The session an event belongs to (v2 puts it at `data.sessionID`). */
+function eventSessionId(event) {
+  return event?.data?.sessionID || null;
+}
+
+// ── Turn ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Run one user turn through OpenCode.
+ *
+ * @returns {Promise<{ text: string, toolCalls: Array<{name,args}>, toolResults: Array<object>, aborted: boolean }>}
+ *          `toolCalls`/`toolResults` are shaped for `saveRawMessage` so a reload
+ *          rebuilds the same trace + diff cards the native engine persists.
+ */
+export async function runOpencodeTurn({
+  message, images = [], projectRoot, emit, waitForApproval,
+  approvalMode = 'manual', signal, sessionId,
+}) {
+  const root = path.resolve(projectRoot);
+  let server;
+  let opencodeSessionId;
+
+  try {
+    server = await ensureServer(projectRoot);
+    opencodeSessionId = await ensureSession(server, sessionId);
+  } catch (err) {
+    // A server that died since the last turn must not poison this workspace:
+    // drop the handle so the next turn spawns a fresh one instead of reusing
+    // a corpse. Nothing was started yet, so there is no turn to clean up.
+    servers.delete(root);
+    throw err;
+  }
+
+  const turn = createTurn({ server, opencodeSessionId, emit, waitForApproval, approvalMode });
+  server.turns.set(opencodeSessionId, turn);
+
+  try {
+    if (signal) {
+      signal.addEventListener('abort', () => { turn.abort().catch(() => {}); }, { once: true });
+    }
+
+    emit('thinking', { content: 'OpenCode agent: mengerjakan permintaan...' });
+
+    // Raw POST: the generated SDK maps the body as `{ prompt: {...} }`, but the
+    // running server takes the prompt fields flat (`{ text, files }`).
+    await ocPost(server, `/api/session/${opencodeSessionId}/prompt`, buildPrompt({ message, images }));
+
+    await turn.done;
+    return {
+      text       : turn.text,
+      toolCalls  : turn.toolCalls,
+      toolResults: turn.toolResults,
+      aborted    : turn.aborted,
+    };
+  } catch (err) {
+    // Same treatment for a server that died mid-turn.
+    servers.delete(root);
+    throw err;
+  } finally {
+    turn.dispose();
+    server.turns.delete(opencodeSessionId);
+  }
+}
+
+async function ensureSession(server, sessionId) {
+  const cached = sessionId ? server.sessions.get(sessionId) : null;
+  if (cached) return cached;
+
+  const { data, error } = await server.client.v2.session.create({
+    // No `id`/`title`: v2 dropped the title and generates its own `ses_…` id
+    // (a foreign id is rejected), and the location comes from the server's own
+    // cwd, i.e. this workspace's root.
+    model: server.model ? parseModelRef(server.model) : undefined,
+  });
+  const info = data?.data ?? data;
+  if (error || !info?.id) {
+    throw new Error(`OpenCode session.create gagal: ${JSON.stringify(error ?? data).slice(0, 300)}`);
+  }
+  if (sessionId) server.sessions.set(sessionId, info.id);
+  return info.id;
+}
+
+/** `"provider/model"` → the `ModelRef` v2 wants (`{ providerID, id }`). */
+function parseModelRef(model) {
+  const [providerID, ...rest] = String(model).split('/');
+  return rest.length ? { providerID, id: rest.join('/') } : { id: providerID };
+}
+
+function buildPrompt({ message, images }) {
+  const parts = { text: message };
+  const files = [];
+  for (const img of images) {
+    const absolute = resolveUploadPath(img.url);
+    if (!absolute) continue;
+    try {
+      const data = fs.readFileSync(absolute).toString('base64');
+      files.push({ uri: `data:${img.mimeType};base64,${data}`, name: img.filename });
+    } catch (err) {
+      console.warn(`[OpencodeBridge] Gambar ${img.url} tidak terbaca: ${err.message}`);
+    }
+  }
+  if (files.length) parts.files = files;
+  return parts;
+}
+
+function createTurn({ server, opencodeSessionId, emit, waitForApproval, approvalMode }) {
+  let resolveDone;
+  const turn = {
+    server,
+    opencodeSessionId,
+    emit,
+    waitForApproval,
+    approvalMode,
+    text             : '',
+    toolCalls        : [],
+    toolResults      : [],
+    aborted          : false,
+    done             : new Promise((resolve) => { resolveDone = resolve; }),
+    /** Event handlers run one at a time so `done` never overtakes a pending diff. */
+    queue            : Promise.resolve(),
+    /** call id → { tool, input } from `session.tool.input.started` + `.called`. */
+    toolInputs       : new Map(),
+    /** resolved file path → snapshot taken before the tool touched it. */
+    snapshots        : new Map(),
+    finish(reason)   { turn.finished = true; clearTimeout(timer); resolveDone(reason); },
+    async abort()    {
+      turn.aborted = true;
+      try {
+        await server.client.v2.session.interrupt({ sessionID: opencodeSessionId });
+      } catch (err) {
+        console.warn('[OpencodeBridge] abort gagal:', err.message);
+      }
+      turn.finish('aborted');
+    },
+    dispose() { clearTimeout(timer); },
+  };
+
+  const timer = setTimeout(() => {
+    if (turn.aborted) return;
+    console.warn(`[OpencodeBridge] Turn ${opencodeSessionId} melewati batas waktu ${TURN_TIMEOUT_MS}ms.`);
+    turn.emit('error', { message: 'Agent OpenCode tidak menyelesaikan jawaban dalam batas waktu.' });
+    turn.finish('timeout');
+  }, TURN_TIMEOUT_MS);
+
+  return turn;
+}
+
+// ── Event → SSE mapping ──────────────────────────────────────────────────────
+
+/**
+ * Map a v2 event onto Ambagent's SSE vocabulary.
+ *
+ * Payload shapes below were read off a live `opencode serve` 2.2.0 (`GET
+ * /api/event`), not inferred:
+ *
+ *   session.text.delta          { assistantMessageID, ordinal, delta }
+ *   session.tool.input.started  { id, name }                       ← tool name lives here
+ *   session.tool.called         { id, input, executed }
+ *   session.tool.success        { id, content:[{type:'text',text}], metadata }
+ *   session.tool.failed         { id, error:{ type, message } }
+ *   permission.asked            { id, action, resources, source:{ type, messageID, id } }
+ *   session.execution.*         { sessionID } / { sessionID, error }
+ *
+ * Two traps worth remembering: the tool *name* never appears next to the input
+ * (`session.tool.called` carries only an `id`), so `input.started` has to be
+ * remembered per callID; and the call id is keyed `id` on every tool event,
+ * while `permission.asked` nests the same id under `source.id`.
+ */
+async function handleEvent(turn, event) {
+  const data = event.data || {};
+  if (data.sessionID && data.sessionID !== turn.opencodeSessionId) return;
+
+  switch (event.type) {
+    case 'session.text.delta':
+      streamText(turn, data);
+      return;
+
+    case 'session.tool.input.started':
+      // The only event carrying the tool *name* for this call.
+      turn.toolInputs.set(data.id, { tool: data.name, input: {} });
+      return;
+
+    case 'session.tool.input.ended':
+      return;   // the parsed input arrives with `session.tool.called`
+
+    case 'session.tool.called': {
+      // Feeds both the trace card and the permission → snapshot → diff chain.
+      const known = turn.toolInputs.get(data.id);
+      turn.toolInputs.set(data.id, { tool: known?.tool, input: data.input || {} });
+      const toolName = GUARD_TOOL[known?.tool] || known?.tool || 'tool';
+      const args = guardArgs(known?.tool, data.input || {});
+      turn.toolCalls.push({ name: toolName, args });
+      turn.emit('tool_call', { tool: toolName, args });
+      return;
+    }
+
+    case 'session.tool.success':
+      await handleToolResult(turn, data, '');
+      return;
+
+    case 'session.tool.failed':
+      await handleToolResult(turn, data, describeError(data.error) || 'Tool OpenCode gagal tanpa keterangan.');
+      return;
+
+    case 'permission.asked':
+      await handlePermission(turn, data);
+      return;
+
+    case 'session.execution.failed': {
+      const message = describeError(data.error) || 'OpenCode mengembalikan error tanpa keterangan.';
+      turn.errorText = message;
+      turn.emit('error', { message });
+      turn.finish('error');
+      return;
+    }
+
+    case 'session.execution.interrupted':
+      turn.aborted = true;
+      turn.finish('aborted');
+      return;
+
+    case 'session.execution.succeeded':
+    case 'session.idle':
+      // v2 marks the end of a turn with `session.execution.succeeded`; a server
+      // sitting between turns may additionally emit `session.idle`.
+      finishTurn(turn);
+      return;
+
+    default:
+  }
+}
+
+/** One turn's answer is complete: forward the text, then unblock `runOpencodeTurn`. */
+function finishTurn(turn) {
+  if (turn.finished) return;
+  if (turn.text.trim()) turn.emit('done', { fullContent: turn.text });
+  turn.finish('idle');   // an empty answer emits nothing — same as the native loop
+}
+
+function streamText(turn, data) {
+  const chunk = typeof data.delta === 'string' ? data.delta : '';
+  if (!chunk) return;
+  turn.text += chunk;
+  turn.emit('token', { content: chunk });
+}
+
+async function handleToolResult(turn, data, errorText) {
+  const { tool, input } = turn.toolInputs.get(data.id) || {};
+  const toolName = GUARD_TOOL[tool] || tool || 'tool';
+
+  if (errorText) {
+    const result = { error: errorText };
+    turn.toolResults.push(result);
+    turn.emit('tool_result', { tool: toolName, result, error: errorText });
+    return;
+  }
+
+  const output = (data.content || []).filter((c) => c?.type === 'text').map((c) => c.text).join('\n')
+    || (typeof data.structured === 'string' ? data.structured : '');
+  const result = { output, ...(await diffFor(turn, input || {})) };
+  turn.toolResults.push(result);
+  turn.emit('tool_result', { tool: toolName, result });
+}
+
+/** OpenCode tool input → the `{path}` / `{command}` shape `enforcer.js` reads. */
+function guardArgs(opencodeTool, input) {
+  const command = input.command ?? input.cmd;
+  if (typeof command === 'string' && command) return { command };
+  const target = input.filePath || input.path || input.file_path;
+  return target ? { path: target } : input;
+}
+
+function describeError(error) {
+  if (!error) return '';
+  if (typeof error === 'string') return error;
+  return error.message || error.data?.message || JSON.stringify(error).slice(0, 300);
+}
+
+// ── Permission → approval flow ───────────────────────────────────────────────
+
+/**
+ * Every edit/shell permission goes through Ambagent's guardrail:
+ *   snapshot the file → ask the policy → (maybe) ask the human → reply OpenCode.
+ */
+async function handlePermission(turn, permission) {
+  // `permission.asked` carries only an action + resources (`source.id` is the
+  // tool callID), so the exact input — and therefore the snapshot target —
+  // comes from the matching `session.tool.called` event when we saw one.
+  const known = turn.toolInputs.get(permission.source?.id);
+  const sourceTool = known?.tool || permission.action;
+  const input = known?.input && Object.keys(known.input).length
+    ? known.input
+    : { command: firstPattern(permission.resources), filePath: firstPattern(permission.resources) };
+
+  const toolName = GUARD_TOOL[sourceTool] || sourceTool;
+  const args = guardArgs(sourceTool, input);
+
+  await snapshotBefore(turn, toolName, args);
+
+  const { requireApproval } = checkAction({ toolName, args, approvalMode: turn.approvalMode });
+
+  let approved = true;
+  if (requireApproval) {
+    const requestId = crypto.randomUUID();
+    const description = args.path || args.command
+      ? `${toolName} pada ${args.path || args.command}`
+      : `${toolName} (${firstPattern(permission.resources) || 'workspace'})`;
+    const answer = await turn.waitForApproval(requestId, toolName, description, args);
+    approved = Boolean(answer?.approved);
+  }
+
+  // Raw POST: the SDK 1.19.6 build in `node_modules` was generated from an older
+  // spec and sends `{ reply }`, while a 2.2.0 server reads `{ decision }`
+  // (`Permission.Reply`: once | always | reject) and answers 204.
+  try {
+    await ocPost(turn.server, `/api/session/${permission.sessionID}/permission/${permission.id}/reply`, {
+      decision: approved ? 'once' : 'reject',
+    });
+  } catch (err) {
+    console.warn(`[OpencodeBridge] Balasan permission gagal: ${err.message}`);
+  }
+}
+
+function firstPattern(pattern) {
+  if (Array.isArray(pattern)) return typeof pattern[0] === 'string' ? pattern[0] : '';
+  return typeof pattern === 'string' ? pattern : '';
+}
+
+/**
+ * Snapshot the file the tool is about to touch.
+ *
+ * Runs before the approval question (unlike the native loop, which snapshots
+ * after): OpenCode decides whether to even ask from its own config, so this is
+ * the only point Ambagent sees the target path. A rejected call can leave an
+ * unreferenced snapshot behind — harmless, and it keeps the undo simple.
+ * A glob pattern cannot be attributed to one file, so no diff card is produced.
+ */
+async function snapshotBefore(turn, toolName, args) {
+  if (!SNAPSHOT_TOOLS.has(toolName) || !args?.path) return null;
+
+  const { valid, resolvedPath, resolvedRoot } = validatePath(args.path, turn.server.root);
+  if (!valid) return null;
+
+  let previousContent = null;
+  try {
+    const stat = await fs.promises.stat(resolvedPath);
+    if (!stat.isFile()) return null;
+    previousContent = await fs.promises.readFile(resolvedPath, 'utf8');
+  } catch {
+    previousContent = null;   // file does not exist yet
+  }
+
+  try {
+    const { snapshotId } = await createSnapshot({
+      projectRoot   : resolvedRoot,
+      relativePath  : path.relative(resolvedRoot, resolvedPath).replace(/\\/g, '/'),
+      existedBefore : previousContent !== null,
+      previousContent,
+    });
+    turn.snapshots.set(resolvedPath, { snapshotId, previousContent, existed: previousContent !== null, resolvedRoot });
+    return snapshotId;
+  } catch (err) {
+    console.warn('[OpencodeBridge] Snapshot gagal:', err.message);
+    return null;
+  }
+}
+
+/** Rebuild the native diff card once the file has actually been rewritten. */
+async function diffFor(turn, input) {
+  const requested = input.filePath || input.path || input.file_path;
+  if (!requested) return {};
+
+  const { valid, resolvedPath, resolvedRoot } = validatePath(requested, turn.server.root);
+  if (!valid) return {};
+
+  const snap = turn.snapshots.get(resolvedPath);
+  if (!snap) return {};
+
+  let current;
+  try {
+    current = await fs.promises.readFile(resolvedPath, 'utf8');
+  } catch {
+    return {};   // file deleted by the tool: nothing diffable here
+  }
+
+  const { addedLines, removedLines, diffLines, truncated } = buildLineDiff(snap.previousContent ?? '', current);
+  return {
+    diff: {
+      filePath : path.relative(resolvedRoot, resolvedPath).replace(/\\/g, '/'),
+      fileName : path.basename(resolvedPath),
+      addedLines,
+      removedLines,
+      diffLines,
+      truncated,
+      created  : !snap.existed,
+      snapshotId: snap.snapshotId,   // makes the "Pulihkan" button work
+    },
+  };
+}
