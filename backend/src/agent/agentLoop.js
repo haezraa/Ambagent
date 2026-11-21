@@ -152,15 +152,17 @@ function hardInterceptToolCalls(content) {
  * @param {AbortSignal} [options.signal]  - Aborted when the client disconnects (Stop button).
  * @param {'manual'|'smart'|'off'} [options.approvalMode] - Whether risky tools wait for a dialog.
  */
-export async function runAgentLoop({ message, images = [], projectRoot, emit, waitForApproval, history = [], sessionId = null, provider, model, signal, approvalMode = 'manual' }) {
+export async function runAgentLoop({ message, images = [], projectRoot, emit, waitForApproval, history = [], sessionId = null, provider, model, signal, approvalMode = 'manual', maxToolSteps, globalSystemPrompt = '' }) {
   const mode = resolveApprovalMode(approvalMode);
+  // Batas langkah tool dari Pengaturan aplikasi (5–100); fallback env/legacy.
+  const maxIterations = Number.isInteger(maxToolSteps) && maxToolSteps > 0 ? maxToolSteps : MAX_ITERATIONS;
   // buildSystemPrompt appends the workspace rules section; log what was picked up
   // so a silent miss (wrong root, file elsewhere) is visible in the console.
   const projectRules = loadProjectRules(projectRoot);
   if (projectRules.combinedText) {
     console.log(`[AgentLoop] Project rules dimuat — AMBAGENT.md: ${projectRules.ambagentMd ? 'ya' : 'tidak'}, AGENTS.md: ${projectRules.agentsMd ? 'ya' : 'tidak'}.`);
   }
-  const systemPrompt = buildSystemPrompt(projectRoot);
+  const systemPrompt = buildSystemPrompt(projectRoot, globalSystemPrompt);
 
   const messages = [
     { role: 'system', content: systemPrompt },
@@ -176,9 +178,14 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
   // Fire-and-forget DB persist — errors are logged but never crash the loop.
   const persist = (msgObject) => {
     if (!sessionId) return;
-    saveRawMessage(sessionId, msgObject).catch((err) =>
-      console.warn('[AgentLoop] DB persist failed:', err.message)
-    );
+    saveRawMessage(sessionId, msgObject)
+      .then((messageId) => {
+        // Only roles that own a bubble: a tool row rides on the streaming
+        // answer's bubble and would clobber its id.
+        const isBubble = msgObject.role === 'assistant' || msgObject.role === 'user';
+        if (messageId && isBubble) emit('message_saved', { role: msgObject.role, messageId });
+      })
+      .catch((err) => console.warn('[AgentLoop] DB persist failed:', err.message));
   };
 
   // Tools whose effect must be undoable from the diff card.
@@ -220,9 +227,9 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
 
   let iteration = 0;
 
-  while (iteration < MAX_ITERATIONS) {
+  while (iteration < maxIterations) {
     iteration++;
-    console.log(`[AgentLoop] Iteration ${iteration}/${MAX_ITERATIONS}`);
+    console.log(`[AgentLoop] Iteration ${iteration}/${maxIterations}`);
 
     // Client pressed Stop — exit quietly; whatever already streamed stays put.
     if (signal?.aborted) {
@@ -371,11 +378,11 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
     return;
   }
 
-  console.warn(`[AgentLoop] Reached MAX_ITERATIONS (${MAX_ITERATIONS}).`);
-  const limitText = `⚠️ Batas iterasi tercapai (${MAX_ITERATIONS}x). Agent berhenti tanpa jawaban akhir — coba pecah permintaan menjadi langkah yang lebih kecil.`;
+  console.warn(`[AgentLoop] Reached maxIterations (${maxIterations}).`);
+  const limitText = `⚠️ Batas langkah tool tercapai (${maxIterations}x). Agent berhenti tanpa jawaban akhir — coba pecah permintaan menjadi langkah yang lebih kecil.`;
   persist({ role: 'assistant', content: limitText });
   emit('iteration_limit', {
-    summary   : `Agent menggunakan semua ${MAX_ITERATIONS} iterasi tanpa jawaban akhir.`,
-    iterations: MAX_ITERATIONS,
+    summary   : `Agent menggunakan semua ${maxIterations} langkah tool tanpa jawaban akhir.`,
+    iterations: maxIterations,
   });
 }

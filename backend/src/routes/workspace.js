@@ -5,6 +5,8 @@
  *
  *   GET   /api/fs/browse?path=...      — folder browser for the UI
  *   GET   /api/fs/files?...            — flat file list for the @ mention picker
+ *   GET   /api/fs/tree?...&dir=...     — one folder level for the right sidebar
+ *   GET   /api/fs/read?...&path=...    — file content for the code viewer
  *   PATCH /api/sessions/:id/workspace  — set the session's project folder
  *
  * The browser cannot read absolute local paths, so all folder discovery goes
@@ -17,6 +19,7 @@ import fs      from 'fs';
 import path    from 'path';
 import { getSession, updateSessionWorkspace } from '../db/queries.js';
 import { defaultProjectRoot, resolveExistingDirectory, canonicalPath } from '../config/projectRoot.js';
+import { validatePath } from '../guardrails/enforcer.js';
 import { restoreSnapshot } from '../utils/snapshots.js';
 
 export const workspaceRouter = express.Router();
@@ -24,6 +27,7 @@ export const workspaceRouter = express.Router();
 // Folders that are never worth offering in an @ mention and are expensive to walk.
 const IGNORED_DIRS = new Set([
   'node_modules', '.git', 'dist', 'build', '.next', 'uploads', '__pycache__',
+  '.cache', 'coverage',
 ]);
 
 const MAX_FILES = 250;
@@ -187,6 +191,146 @@ workspaceRouter.get('/fs/files', async (req, res) => {
     console.error('[FsFiles] scan failed:', err.message);
     return res.status(500).json({ error: `Gagal memindai workspace: ${err.message}` });
   }
+});
+
+// ── POST /api/fs/restore — undo one snapshot (1-click restore on a diff card) ─
+
+// ── GET /api/fs/tree — one folder level for the right-hand file explorer ──────
+//
+// `?sessionId=` or `?projectPath=` picks the root, `&dir=<rel>` the folder to
+// list (empty = project root). Lazy on purpose: the sidebar asks for one level
+// at a time and fetches a sub-folder only when it is expanded.
+
+const relPath = (root, full) => path.relative(root, full).split(path.sep).join('/');
+const queryStr = (value) => (typeof value === 'string' ? value.trim() : '');
+
+// Folders A–Z first, then files A–Z.
+function sortEntries(entries) {
+  return entries.sort((a, b) => {
+    if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  });
+}
+
+workspaceRouter.get('/fs/tree', async (req, res) => {
+  const sessionId = queryStr(req.query.sessionId);
+  const projectPath = queryStr(req.query.projectPath) || queryStr(req.query.workspacePath);
+  const dir = queryStr(req.query.dir);
+
+  let root;
+  try {
+    root = await resolveWorkspaceRoot({ sessionId, projectPath });
+  } catch (err) {
+    return res.status(500).json({ error: `Gagal membaca workspace: ${err.message}` });
+  }
+
+  // Same confinement the agent tools use: never leave the session's folder.
+  const target = validatePath(dir || '.', root);
+  if (!target.valid) return res.status(403).json({ error: target.error });
+
+  let dirents;
+  try {
+    if (!fs.statSync(target.resolvedPath).isDirectory()) throw new Error('bukan folder');
+    dirents = fs.readdirSync(target.resolvedPath, { withFileTypes: true });
+  } catch (err) {
+    return res.status(400).json({ error: `Tidak bisa membaca folder "${dir || '.'}": ${err.message}` });
+  }
+
+  const entries = [];
+  for (const dirent of dirents) {
+    const full = path.join(target.resolvedPath, dirent.name);
+    let isDir = dirent.isDirectory();
+    if (dirent.isSymbolicLink()) {
+      try { isDir = fs.statSync(full).isDirectory(); } catch { continue; }   // dangling link
+    }
+    if (isDir ? IGNORED_DIRS.has(dirent.name) : !dirent.isFile()) continue;
+
+    let size = null;
+    if (!isDir) {
+      try { size = fs.statSync(full).size; } catch { size = null; }
+    }
+    entries.push({ name: dirent.name, path: relPath(root, full), type: isDir ? 'dir' : 'file', size });
+  }
+
+  const rel = relPath(root, target.resolvedPath);
+  return res.json({
+    root,
+    dir: rel.startsWith('..') ? '' : rel,
+    entries: sortEntries(entries),
+  });
+});
+
+// ── GET /api/fs/read — file content for the code viewer ──────────────────────
+
+const MAX_READ_BYTES = 500 * 1024;
+
+// Extensions that are never text (the null-byte probe below catches the rest).
+const BINARY_EXT = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.avif', '.pdf',
+  '.zip', '.gz', '.tgz', '.tar', '.7z', '.rar', '.exe', '.dll', '.so', '.dylib',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot', '.mp3', '.mp4', '.mov', '.avi',
+  '.webm', '.wav', '.ogg', '.o', '.a', '.class', '.jar', '.wasm', '.bin', '.db',
+  '.sqlite', '.node',
+]);
+
+async function readHead(file, bytes) {
+  const fh = await fs.promises.open(file, 'r');
+  try {
+    const buf = Buffer.alloc(bytes);
+    const { bytesRead } = await fh.read(buf, 0, bytes, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+}
+
+workspaceRouter.get('/fs/read', async (req, res) => {
+  const sessionId = queryStr(req.query.sessionId);
+  const projectPath = queryStr(req.query.projectPath) || queryStr(req.query.workspacePath);
+  const requested = queryStr(req.query.path);
+  if (!requested) return res.status(400).json({ error: 'path wajib diisi.' });
+
+  let root;
+  try {
+    root = await resolveWorkspaceRoot({ sessionId, projectPath });
+  } catch (err) {
+    return res.status(500).json({ error: `Gagal membaca workspace: ${err.message}` });
+  }
+
+  const check = validatePath(requested, root);
+  if (!check.valid) return res.status(403).json({ error: check.error });
+
+  let stat;
+  try {
+    stat = fs.statSync(check.resolvedPath);
+  } catch {
+    return res.status(404).json({ error: `File tidak ditemukan: "${requested}".` });
+  }
+  if (!stat.isFile()) return res.status(400).json({ error: `"${requested}" bukan file.` });
+
+  const filePath = relPath(root, check.resolvedPath);
+  const size = stat.size;
+  const binary = { path: filePath, isBinary: true, size, content: '', lineCount: 0, truncated: false };
+
+  if (BINARY_EXT.has(path.extname(filePath).toLowerCase())) return res.json(binary);
+
+  // Probe the head for a null byte — the classic "this is not text" tell.
+  const head = await readHead(check.resolvedPath, Math.min(8192, size));
+  if (head.includes(0)) return res.json(binary);
+
+  const truncated = size > MAX_READ_BYTES;
+  const buf = truncated || size > head.length ? await readHead(check.resolvedPath, truncated ? MAX_READ_BYTES : size) : head;
+  // A hard cut can split a multi-byte character: drop the leftover replacement char.
+  const content = truncated ? buf.toString('utf8').replace(/\uFFFD+$/, '') : buf.toString('utf8');
+
+  return res.json({
+    path: filePath,
+    isBinary: false,
+    size,
+    truncated,
+    content,
+    lineCount: content === '' ? 0 : content.split('\n').length - (content.endsWith('\n') ? 1 : 0),
+  });
 });
 
 // ── POST /api/fs/restore — undo one snapshot (1-click restore on a diff card) ─

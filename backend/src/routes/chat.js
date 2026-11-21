@@ -3,6 +3,7 @@ import { runAgentLoop } from '../agent/agentLoop.js';
 import { isOpencodeAvailable, runOpencodeTurn } from '../agent/opencodeBridge.js';
 import { defaultProjectRoot, resolveExistingDirectory } from '../config/projectRoot.js';
 import { getActiveConfig } from '../config/llmConfig.js';
+import { getAppSettings } from '../config/appSettings.js';
 import { sanitizeImages } from '../config/uploads.js';
 import { resolveApprovalMode } from '../guardrails/enforcer.js';
 import {
@@ -14,9 +15,11 @@ import {
   updateSessionTitleIfDefault,
   updateSessionPinned,
   deleteSession,
+  deleteAllSessions,
   saveRawMessage,
   getHistory,
   getUiHistory,
+  deleteMessagesFrom,
 } from '../db/queries.js';
 
 export const chatRouter = express.Router();
@@ -82,6 +85,19 @@ chatRouter.patch('/sessions/:id', async (req, res) => {
   }
 });
 
+/** DELETE /api/sessions — wipe ALL sessions & messages (requires { confirm: true }) */
+chatRouter.delete('/sessions', async (req, res) => {
+  if (req.body?.confirm !== true) {
+    return res.status(400).json({ error: 'Konfirmasi diperlukan: kirim { "confirm": true } untuk menghapus seluruh riwayat.' });
+  }
+  try {
+    const deletedCount = await deleteAllSessions();
+    res.json({ ok: true, deletedCount });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 /** DELETE /api/sessions/:id — delete a session and its messages */
 chatRouter.delete('/sessions/:id', async (req, res) => {
   try {
@@ -102,6 +118,25 @@ chatRouter.get('/sessions/:id/messages', async (req, res) => {
   }
 });
 
+/**
+ * DELETE /api/sessions/:id/messages/from/:messageId — truncate for Retry / Edit.
+ * Drops that row and everything after it, so the resent turn replaces the old
+ * one instead of stacking a duplicate next to it (also gone after F5).
+ */
+chatRouter.delete('/sessions/:id/messages/from/:messageId', async (req, res) => {
+  const messageId = Number.parseInt(req.params.messageId, 10);
+  if (!Number.isInteger(messageId) || messageId <= 0) {
+    return res.status(400).json({ error: 'messageId must be a positive integer.' });
+  }
+  try {
+    const result = await deleteMessagesFrom(req.params.id, messageId);
+    if (!result.ok) return res.status(404).json({ error: 'Message not found in this session.' });
+    res.json({ ok: true, deleted: result.deleted });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ── Chat (SSE) ────────────────────────────────────────────────────────────────
 
 /**
@@ -113,7 +148,9 @@ chatRouter.get('/sessions/:id/messages', async (req, res) => {
  */
 chatRouter.post('/chat', async (req, res) => {
   const { message } = req.body;
-  const approvalMode = resolveApprovalMode(req.body?.approvalMode);
+  const appSettings = getAppSettings();
+  // Tanpa approvalMode eksplisit dari client → default dari Pengaturan aplikasi.
+  const approvalMode = resolveApprovalMode(req.body?.approvalMode ?? appSettings.defaultApprovalMode);
   let { sessionId } = req.body;
 
   // ── Images (metadata only — files live in backend/uploads) ────────────────
@@ -240,12 +277,19 @@ chatRouter.post('/chat', async (req, res) => {
   }
 
   // ── Persist user message (raw format, images as metadata only) ────────────
+  // The client-generated bubble id comes back with the row id, so a later Retry
+  // or Edit can truncate from exactly this message.
+  const clientMessageId = typeof req.body?.clientMessageId === 'string' ? req.body.clientMessageId : null;
+
   try {
-    await saveRawMessage(sessionId, {
+    const userMessageId = await saveRawMessage(sessionId, {
       role: 'user',
       content: userText,
       ...(images.length > 0 ? { images } : {}),
     });
+    if (userMessageId) {
+      emit('message_saved', { role: 'user', messageId: userMessageId, clientMessageId });
+    }
   } catch (err) {
     console.warn('[Chat] Could not save user message to DB:', err.message);
   }
@@ -293,15 +337,19 @@ chatRouter.post('/chat', async (req, res) => {
     model   : llmModel,
     signal  : abortController.signal,
     approvalMode,
+    maxToolSteps: appSettings.maxToolSteps,
+    globalSystemPrompt: appSettings.globalSystemPrompt,
   });
 
-  // ── Engine: OpenCode by default, native agentLoop as the fallback ─────────
+  // ── Engine: sesuai engineMode aplikasi (auto = OpenCode + fallback native) ─
   const explicitEngine = ['opencode', 'native'].includes(req.body?.engine) ? req.body.engine : null;
   const requestedEngine = explicitEngine
-    ?? (process.env.AGENT_ENGINE === 'native' ? 'native' : 'opencode');
+    ?? (appSettings.engineMode === 'native' ? 'native' : 'opencode');
+  // 'opencode' wajib: tanpa fallback diam-diam ke native.
+  const allowFallback = !explicitEngine && appSettings.engineMode === 'auto';
 
   let engine = requestedEngine;
-  if (engine === 'opencode' && !explicitEngine) {
+  if (engine === 'opencode' && allowFallback) {
     const readiness = await isOpencodeAvailable(projectRoot);
     if (!readiness.available) {
       console.warn(`[Chat] Engine OpenCode tidak siap (${readiness.reason}) — memakai agent loop native.`);
@@ -330,11 +378,14 @@ chatRouter.post('/chat', async (req, res) => {
           sessionId,
           signal: abortController.signal,
           approvalMode,
+          maxToolSteps: appSettings.maxToolSteps,
+          globalSystemPrompt: appSettings.globalSystemPrompt,
         });
-        await persistOpencodeTurn(sessionId, out);
+        await persistOpencodeTurn(sessionId, out, emit);
       } catch (err) {
-        // An explicitly requested engine keeps its error visible.
-        if (explicitEngine || produced || abortController.signal.aborted) throw err;
+        // An explicitly requested engine keeps its error visible; so does
+        // engineMode 'opencode' (no silent fallback).
+        if (!allowFallback || produced || abortController.signal.aborted) throw err;
         console.warn(`[Chat] Engine OpenCode gagal (${err.message}) — beralih ke agent loop native.`);
         await runNativeLoop();
       }
@@ -352,7 +403,8 @@ chatRouter.post('/chat', async (req, res) => {
     const errorText = err.message || 'An unexpected error occurred.';
     // Persist so the error survives Ctrl+R instead of leaving the turn unanswered.
     try {
-      await saveRawMessage(sessionId, { role: 'assistant', content: errorText, isError: true });
+      const errorId = await saveRawMessage(sessionId, { role: 'assistant', content: errorText, isError: true });
+      if (errorId) emit('message_saved', { role: 'assistant', messageId: errorId });
     } catch (dbErr) {
       console.warn('[Chat] Could not save error message to DB:', dbErr.message);
     }
@@ -371,7 +423,7 @@ chatRouter.post('/chat', async (req, res) => {
  * assistant answer carrying the tool calls. Call ids ride along so the rows can
  * be paired again on reload.
  */
-async function persistOpencodeTurn(sessionId, out) {
+async function persistOpencodeTurn(sessionId, out, emit) {
   try {
     for (const result of out.toolResults) {
       await saveRawMessage(sessionId, {
@@ -381,7 +433,7 @@ async function persistOpencodeTurn(sessionId, out) {
       });
     }
     if (out.text?.trim()) {
-      await saveRawMessage(sessionId, {
+      const assistantId = await saveRawMessage(sessionId, {
         role: 'assistant',
         content: out.text,
         ...(out.toolCalls.length > 0
@@ -394,6 +446,8 @@ async function persistOpencodeTurn(sessionId, out) {
             }
           : {}),
       });
+      // Real DB id for the bubble, so Retry / Edit can address this turn.
+      if (assistantId) emit?.('message_saved', { role: 'assistant', messageId: assistantId });
     }
   } catch (err) {
     // Persistence is best-effort — a DB outage must not fail a finished answer.

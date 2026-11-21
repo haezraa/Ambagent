@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import SearchModal from './SearchModal.jsx';
+import { IconGear } from './SettingsModal.jsx';
 
 // ── Icons (raw SVG, thesvg.org style) ────────────────────────────────────────
 const IconPlus = () => (
@@ -53,6 +54,28 @@ const S = {
     display: 'flex',
     flexDirection: 'column',
     overflow: 'hidden',
+  },
+  footer: {
+    marginTop: 'auto',
+    borderTop: '1px solid rgba(255,255,255,0.08)',
+    padding: '10px 12px',
+    flexShrink: 0,
+  },
+  settingsBtn: {
+    width: '100%',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '9px',
+    background: 'transparent',
+    border: '1px solid transparent',
+    borderRadius: '8px',
+    padding: '8px 10px',
+    color: 'var(--text-muted)',
+    fontSize: '12.5px',
+    fontWeight: 600,
+    fontFamily: 'inherit',
+    cursor: 'pointer',
+    textAlign: 'left',
   },
   brand: {
     // Left padding smaller so the logo sits flush left, with the search button
@@ -239,6 +262,7 @@ const S = {
 export default function Sidebar({
   sessions, activeId, onNewChat, onSelectSession,
   onRenameSession, onTogglePin, onDeleteSession, onSearchSessions, onCollapse,
+  onOpenSettings,
 }) {
   const [menuId, setMenuId] = useState(null);
   const [hoveredId, setHoveredId] = useState(null);
@@ -449,6 +473,27 @@ export default function Sidebar({
             rest.map(renderItem)
           )}
         </div>
+      </div>
+
+      {/* Footer kiri bawah: Pengaturan */}
+      <div style={S.footer}>
+        <button
+          style={S.settingsBtn}
+          onClick={onOpenSettings}
+          title="Pengaturan aplikasi"
+          aria-label="Pengaturan"
+          onMouseEnter={(e) => {
+            e.currentTarget.style.background = 'rgba(255,255,255,0.06)';
+            e.currentTarget.style.color = 'var(--text-primary)';
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.background = 'transparent';
+            e.currentTarget.style.color = 'var(--text-muted)';
+          }}
+        >
+          <IconGear size={15} />
+          Pengaturan
+        </button>
       </div>
 
       {/* Delete confirmation */}

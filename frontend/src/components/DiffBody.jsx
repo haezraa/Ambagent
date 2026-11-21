@@ -28,7 +28,7 @@ const S = {
     background: 'rgba(255,255,255,0.08)', border: '1px solid var(--border)', borderRadius: '6px',
     color: 'var(--text-muted)', fontFamily: 'inherit', fontSize: '10.5px', padding: '3px 7px', cursor: 'pointer',
   },
-  lines: { padding: '6px 0', fontFamily: 'var(--font-mono)', fontSize: '11.5px', lineHeight: 1.6 },
+  lines: { padding: '6px 0', fontFamily: 'var(--font-mono)', fontSize: 'var(--code-font-size, 12.5px)', lineHeight: 1.6 },
   line: { display: 'flex', gap: '6px', padding: '0 10px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
   lineAdd: { background: 'rgba(34,197,94,0.14)', borderLeft: '2px solid #22c55e' },
   lineRemove: { background: 'rgba(239,68,68,0.14)', borderLeft: '2px solid #ef4444' },

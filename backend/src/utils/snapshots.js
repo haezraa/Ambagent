@@ -17,6 +17,7 @@ import fs     from 'fs';
 import path   from 'path';
 import { fileURLToPath } from 'url';
 import { validatePath } from '../guardrails/enforcer.js';
+import { getAppSettings } from '../config/appSettings.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -154,7 +155,7 @@ export function cleanupOldSnapshots({ maxAgeDays, maxSnapshots = SNAPSHOT_MAX_CO
     return result; // No snapshot directory yet: nothing to sweep.
   }
 
-  const configuredDays = Number(maxAgeDays ?? process.env.SNAPSHOT_TTL_DAYS);
+  const configuredDays = Number(maxAgeDays ?? process.env.SNAPSHOT_TTL_DAYS ?? getAppSettings().snapshotRetentionDays);
   const ttlDays = Number.isFinite(configuredDays) && configuredDays > 0 ? configuredDays : SNAPSHOT_TTL_DAYS;
   const ttlMs   = ttlDays * DAY_MS;
 
@@ -210,4 +211,62 @@ export const cleanupThrottleAt = () => lastCleanupAt;
 /** Reset the throttle so the next createSnapshot sweeps immediately (test hook). */
 export function resetCleanupThrottle() {
   lastCleanupAt = 0;
+}
+
+// ── Stats & manual cleanup (Settings → Storage) ─────────────────────────────
+
+/** List uuid snapshot ids present in `base` (never touches other files). */
+function listSnapshotIds(base) {
+  let names;
+  try {
+    names = fs.readdirSync(base);
+  } catch (_) {
+    return [];
+  }
+  return names
+    .filter((n) => n.endsWith('.json') && UUID_RE.test(n.slice(0, -'.json'.length)))
+    .map((n) => n.slice(0, -'.json'.length));
+}
+
+/**
+ * Storage stats for the settings UI.
+ * @returns {{ count: number, totalBytes: number, retentionDays: number }}
+ */
+export function getSnapshotStats({ dir = SNAPSHOTS_DIR } = {}) {
+  const base = path.resolve(dir);
+  let totalBytes = 0;
+  const ids = listSnapshotIds(base);
+  for (const id of ids) {
+    for (const ext of ['.json', '.bak']) {
+      try {
+        totalBytes += fs.statSync(path.join(base, `${id}${ext}`)).size;
+      } catch (_) { /* file vanished mid-scan */ }
+    }
+  }
+  return { count: ids.length, totalBytes, retentionDays: getAppSettings().snapshotRetentionDays };
+}
+
+/**
+ * Manual sweep from the settings UI (bypasses the 6 h throttle).
+ * mode 'expired' → TTL from app settings (+ the usual count cap);
+ * mode 'all'     → every snapshot, regardless of age.
+ * @returns {{ deletedCount: number, remainingCount: number }}
+ */
+export function cleanupSnapshots({ mode = 'expired', dir = SNAPSHOTS_DIR } = {}) {
+  const base = path.resolve(dir);
+  if (mode === 'all') {
+    const ids = listSnapshotIds(base);
+    for (const id of ids) {
+      fs.rmSync(path.join(base, `${id}.json`), { force: true });
+      fs.rmSync(path.join(base, `${id}.bak`), { force: true });
+    }
+    lastCleanupAt = Date.now();
+    return { deletedCount: ids.length, remainingCount: 0 };
+  }
+  if (mode !== 'expired') {
+    throw new Error(`Mode cleanup tidak dikenal: "${mode}". Pilihan: expired, all.`);
+  }
+  const swept = cleanupOldSnapshots({ dir: base });
+  lastCleanupAt = Date.now();
+  return { deletedCount: swept.deletedOld + swept.deletedOverflow, remainingCount: swept.remaining };
 }

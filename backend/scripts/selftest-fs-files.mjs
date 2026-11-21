@@ -1,8 +1,31 @@
 import express from 'express';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { workspaceRouter } from '../src/routes/workspace.js';
 
-const root = path.resolve(process.cwd(), '..');   // repo root as a stand-in workspace
+// Isolated fixture workspace. Scanning a real parent folder (C:\Project) made
+// these assertions depend on unrelated files: the scanner's MAX_MATCHES cap
+// could be reached before it ever walked into the repo, so `q` found nothing.
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ambagent-fs-files-'));
+const root = fs.realpathSync(tmp);            // same canonical form the API returns
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
+
+const put = (rel, text = 'x') => {
+  const abs = path.join(root, rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, text);
+};
+put('README.md', '# fixture\n');
+put('frontend/src/components/Sidebar.jsx', 'export default () => null;\n');
+put('frontend/src/components/RightFileSidebar.jsx', 'export default () => null;\n');
+put('frontend/src/index.css', 'body { margin: 0 }\n');
+put('backend/server.js', 'console.log(1);\n');
+// Every default-ignored folder, at the root and nested inside a kept folder.
+for (const ignored of ['node_modules', '.git', 'dist', 'build', '.next', 'uploads', '__pycache__', '.cache', 'coverage']) {
+  put(`${ignored}/junk.txt`);
+  put(`frontend/${ignored}/junk.txt`);
+}
 
 const app = express();
 app.use('/api', workspaceRouter);
@@ -69,7 +92,7 @@ if (dbOk) {
   check('sessionId + q filters', bySessionQ.files.length > 0 && bySessionQ.files.every((f) => f.toLowerCase().includes('sidebar')), bySessionQ.files.join(' | '));
 
   // Explicit projectPath (draft mode) must win over the stored session folder.
-  const draftRoot = path.resolve(process.cwd(), '..', 'frontend', 'src');
+  const draftRoot = path.join(root, 'frontend', 'src');   // existing dir ≠ session root
   const draft = await get(`sessionId=${enc(sessionId)}&projectPath=${enc(draftRoot)}`);
   check('projectPath overrides sessionId (draft mode)', draft.root === draftRoot, `root=${draft.root}`);
 

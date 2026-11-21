@@ -2,6 +2,7 @@ import React, { useEffect, useCallback, useState } from 'react';
 import Sidebar from './components/Sidebar.jsx';
 import ChatWindow from './components/ChatWindow.jsx';
 import { useSessions } from './hooks/useSessions.js';
+import SettingsModal from './components/SettingsModal.jsx';
 
 const SIDEBAR_WIDTH = 248;
 
@@ -32,9 +33,25 @@ export default function App() {
   } = useSessions();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [appSettings, setAppSettings] = useState(null);
 
   // Load sessions on mount
   useEffect(() => { fetchSessions(); }, [fetchSessions]);
+
+  // App settings (engine/approval defaults + UI prefs); defaults aman bila gagal.
+  useEffect(() => {
+    fetch('/api/settings/app')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => { if (data) setAppSettings(data); })
+      .catch(() => {});
+  }, []);
+
+  // Ukuran font kode global (blok kode, diff, viewer) mengikuti preferensi.
+  useEffect(() => {
+    const size = { compact: '11.5px', normal: '12.5px', large: '14px' }[appSettings?.uiPrefs?.codeFontSize] || '12.5px';
+    document.documentElement.style.setProperty('--code-font-size', size);
+  }, [appSettings?.uiPrefs?.codeFontSize]);
 
   const activeSession = sessions.find((s) => s.id === activeId) || null;
 
@@ -72,6 +89,7 @@ export default function App() {
           onDeleteSession={handleDeleteSession}
           onSearchSessions={searchSessions}
           onCollapse={() => setSidebarCollapsed(true)}
+          onOpenSettings={() => setShowSettings(true)}
         />
       </div>
       <main style={S.main}>
@@ -84,8 +102,21 @@ export default function App() {
           onAutoTitle={applyAutoTitle}
           sidebarCollapsed={sidebarCollapsed}
           onToggleSidebar={() => setSidebarCollapsed(false)}
+          uiPrefs={appSettings?.uiPrefs}
+          defaultApprovalMode={appSettings?.defaultApprovalMode}
         />
       </main>
+      {/* Settings modal (4 tab) */}
+      {showSettings && (
+        <SettingsModal
+          onClose={() => setShowSettings(false)}
+          workspacePath={activeSession?.project_path || null}
+          sessionId={activeId}
+          appSettings={appSettings}
+          onAppSettingsSaved={setAppSettings}
+          onHistoryCleared={() => { setActiveId(null); fetchSessions(); }}
+        />
+      )}
     </div>
   );
 }

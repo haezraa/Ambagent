@@ -145,7 +145,7 @@ const S = {
 
 const CUSTOM = '__custom__';
 
-export default function ModelModal({ onClose, onSaved }) {
+export function LlmProviderPanel({ onClose, onSaved }) {
   const [settings, setSettings]   = useState(null);
   const [providerId, setProvider] = useState(null);
   const [model, setModel]         = useState('');
@@ -185,12 +185,6 @@ export default function ModelModal({ onClose, onSaved }) {
     })();
     return () => { cancelled = true; };
   }, []);
-
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
 
   const provider = useMemo(
     () => settings?.providers.find((p) => p.id === providerId) || null,
@@ -300,7 +294,7 @@ export default function ModelModal({ onClose, onSaved }) {
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
       if (onSaved) onSaved(data);
-      onClose();
+      onClose?.();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -316,23 +310,7 @@ export default function ModelModal({ onClose, onSaved }) {
   const keyMasked = provider?.apiKeyMasked;
 
   return (
-    <div
-      style={S.backdrop}
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-      role="dialog"
-      aria-modal="true"
-    >
-      <div style={S.card} onClick={(e) => e.stopPropagation()}>
-        {/* Header */}
-        <div style={S.headerRow}>
-          <div style={S.headerIcon}><IconCpu size={18} /></div>
-          <div style={S.titleBlock}>
-            <div style={S.title}>Model &amp; Provider</div>
-            <div style={S.subtitle}>Pilih LLM yang dipakai Ambagent. Semua provider memakai API [OI]-Compatible.</div>
-          </div>
-          <button style={S.closeBtn} onClick={onClose} aria-label="Tutup"><IconClose /></button>
-        </div>
-        <hr style={S.divider} />
+    <>
 
         {loadError && <div style={{ ...S.testBox, background: 'rgba(239,68,68,0.09)', border: '1px solid rgba(239,68,68,0.35)', color: 'var(--danger)' }}>
           Gagal memuat pengaturan: {loadError}
@@ -526,6 +504,36 @@ export default function ModelModal({ onClose, onSaved }) {
             {saving ? 'Menyimpan…' : 'Simpan'}
           </button>
         </div>
+    </>
+  );
+}
+
+/** Modal shell (backdrop + header + Esc) around the shared provider panel. */
+export default function ModelModal({ onClose, onSaved }) {
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      style={S.backdrop}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div style={S.card} onClick={(e) => e.stopPropagation()}>
+        <div style={S.headerRow}>
+        <div style={S.headerIcon}><IconCpu size={18} /></div>
+        <div style={S.titleBlock}>
+        <div style={S.title}>Model &amp; Provider</div>
+        <div style={S.subtitle}>Pilih LLM yang dipakai Ambagent. Semua provider memakai API [OI]-Compatible.</div>
+        </div>
+        <button style={S.closeBtn} onClick={onClose} aria-label="Tutup"><IconClose /></button>
+        </div>
+        <hr style={S.divider} />
+        <LlmProviderPanel onClose={onClose} onSaved={onSaved} />
       </div>
     </div>
   );

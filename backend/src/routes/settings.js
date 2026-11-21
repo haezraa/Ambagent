@@ -11,8 +11,14 @@
  */
 
 import express from 'express';
+import path from 'path';
 import { getPublicSettings, saveSettings, getProvider } from '../config/llmConfig.js';
 import { testConnection, listProviderModels } from '../agent/llmClient.js';
+import { getAppSettings, saveAppSettings } from '../config/appSettings.js';
+import { readProjectRulesFile, writeProjectRulesFile } from '../utils/projectRules.js';
+import { getSnapshotStats, cleanupSnapshots } from '../utils/snapshots.js';
+import { defaultProjectRoot, resolveExistingDirectory } from '../config/projectRoot.js';
+import * as q from '../db/queries.js';
 
 export const settingsRouter = express.Router();
 
@@ -113,4 +119,90 @@ settingsRouter.get('/settings/llm/models', async (req, res) => {
   });
 
   res.json(result);
+});
+
+// ── App settings (engine, approval, tool steps, prompt, retention, UI) ───────
+
+settingsRouter.get('/settings/app', (_req, res) => {
+  res.json(getAppSettings());
+});
+
+settingsRouter.post('/settings/app', (req, res) => {
+  try {
+    res.json(saveAppSettings(req.body ?? {}));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ── Project rules editor (AMBAGENT.md) ───────────────────────────────────────
+
+/**
+ * Resolve the workspace a rules request targets: explicit absolute
+ * `workspacePath`, or the session's stored workspace via `sessionId`, or the
+ * default project root. Relative paths are refused so `..` segments can never
+ * aim the editor at a folder the user did not pick.
+ */
+async function resolveRulesWorkspace({ workspacePath, sessionId }) {
+  if (workspacePath !== undefined && workspacePath !== null && workspacePath !== '') {
+    if (typeof workspacePath !== 'string' || !path.isAbsolute(workspacePath)) {
+      return { error: 'workspacePath harus path absolut.' };
+    }
+    const check = resolveExistingDirectory(workspacePath);
+    if (!check.valid) return { error: check.error };
+    return { root: check.resolved };
+  }
+  if (sessionId) {
+    const session = await q.getSession(String(sessionId));
+    if (!session) return { error: `Sesi tidak ditemukan: ${sessionId}` };
+    if (session.project_path) {
+      const check = resolveExistingDirectory(session.project_path);
+      if (check.valid) return { root: check.resolved };
+    }
+  }
+  return { root: defaultProjectRoot() };
+}
+
+settingsRouter.get('/settings/project-rules', async (req, res) => {
+  try {
+    const ws = await resolveRulesWorkspace({
+      workspacePath: req.query.workspacePath,
+      sessionId: req.query.sessionId,
+    });
+    if (ws.error) return res.status(400).json({ error: ws.error });
+    res.json({ workspacePath: ws.root, ...readProjectRulesFile(ws.root) });
+  } catch (err) {
+    res.status(500).json({ error: `Gagal membaca AMBAGENT.md: ${err.message}` });
+  }
+});
+
+settingsRouter.post('/settings/project-rules', async (req, res) => {
+  const { workspacePath, sessionId, content } = req.body ?? {};
+  try {
+    const ws = await resolveRulesWorkspace({ workspacePath, sessionId });
+    if (ws.error) return res.status(400).json({ error: ws.error });
+    const saved = writeProjectRulesFile(ws.root, content);
+    res.json({ ...saved, workspacePath: ws.root });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ── Snapshot storage ─────────────────────────────────────────────────────────
+
+settingsRouter.get('/settings/snapshots', (_req, res) => {
+  try {
+    res.json(getSnapshotStats());
+  } catch (err) {
+    res.status(500).json({ error: `Gagal membaca statistik snapshot: ${err.message}` });
+  }
+});
+
+settingsRouter.post('/settings/snapshots/cleanup', (req, res) => {
+  const mode = req.body?.mode ?? 'expired';
+  try {
+    res.json(cleanupSnapshots({ mode }));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });

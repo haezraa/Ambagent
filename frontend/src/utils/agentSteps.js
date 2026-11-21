@@ -125,3 +125,26 @@ export function buildTimeline(trace, diffs, now = null) {
 
   return nodes;
 }
+
+/**
+ * How many file-changing tool calls the conversation has already produced.
+ *
+ * The right-hand file explorer watches this number: a new value means the
+ * agent just wrote/edited/deleted something, so the tree and the open file are
+ * worth refetching. Monotonic on purpose — every landed change bumps it, even
+ * a second edit to the same file.
+ */
+const MUTATING = new Set(['write', 'edit', 'delete']);
+
+export function mutationCount(messages = []) {
+  let count = 0;
+  for (const message of messages) {
+    for (const step of message?.toolTrace || []) {
+      if (!MUTATING.has(KIND[step.tool])) continue;
+      if (step.type === 'tool_call') continue;        // wait for the result
+      if (step.error || step.type === 'thinking') continue;
+      count++;
+    }
+  }
+  return count;
+}

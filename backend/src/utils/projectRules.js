@@ -93,3 +93,65 @@ export function buildProjectRulesSection(projectRoot) {
     combinedText,
   ].join('\n');
 }
+
+// ── Editor API (Settings → Project Rules) ───────────────────────────────────
+
+/**
+ * Read the workspace's AMBAGENT.md for the settings editor.
+ * Same symlink/regular-file guard as the prompt loader; truncation marker is
+ * NOT applied here — the editor must show (and re-save) the full file.
+ * @returns {{ exists: boolean, fileName: string, content: string, maxLength: number }}
+ */
+export function readProjectRulesFile(projectRoot) {
+  const fileName = 'AMBAGENT.md';
+  const empty = { exists: false, fileName, content: '', maxLength: MAX_RULES_CHARS };
+  if (!projectRoot) return empty;
+  const root = path.resolve(projectRoot);
+  const expected = path.join(root, fileName);
+
+  let real;
+  let realRoot;
+  try {
+    real = fs.realpathSync(expected);
+    realRoot = fs.realpathSync(root);
+  } catch (_) {
+    return empty;
+  }
+  if (norm(real) !== norm(path.join(realRoot, fileName))) return empty;
+  try {
+    if (!fs.statSync(real).isFile()) return empty;
+    return { exists: true, fileName, content: fs.readFileSync(real, 'utf8'), maxLength: MAX_RULES_CHARS };
+  } catch (_) {
+    return empty;
+  }
+}
+
+/**
+ * Write AMBAGENT.md at the workspace root (settings editor save).
+ * Rejects oversized content and symlinked targets so a crafted workspace can
+ * never aim the write outside the root. Returns the saved byte length.
+ */
+export function writeProjectRulesFile(projectRoot, content) {
+  if (!projectRoot || typeof projectRoot !== 'string') {
+    throw new Error('Workspace tidak valid.');
+  }
+  if (typeof content !== 'string') {
+    throw new Error('Isi AMBAGENT.md harus berupa teks.');
+  }
+  if (content.length > MAX_RULES_CHARS) {
+    throw new Error(`Isi AMBAGENT.md maksimal ${MAX_RULES_CHARS} karakter.`);
+  }
+  const root = path.resolve(projectRoot);
+  const target = path.join(root, 'AMBAGENT.md');
+
+  let st = null;
+  try {
+    st = fs.lstatSync(target);
+  } catch (_) { /* belum ada → akan dibuat */ }
+  if (st && (st.isSymbolicLink() || !st.isFile())) {
+    throw new Error('AMBAGENT.md di workspace ini bukan file biasa — penulisan ditolak demi keamanan.');
+  }
+
+  fs.writeFileSync(target, content, 'utf8');
+  return { ok: true, fileName: 'AMBAGENT.md', length: content.length };
+}

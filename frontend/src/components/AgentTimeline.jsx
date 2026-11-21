@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { buildTimeline } from '../utils/agentSteps.js';
 import DiffBody from './DiffBody.jsx';
 
@@ -44,6 +44,11 @@ const S = {
   label: { fontSize: '13px', fontWeight: 600, color: '#f4f4f5', flexShrink: 0 },
   sub: { fontSize: '12.5px', color: '#9ca3af', fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' },
   path: { fontSize: '12.5px', fontFamily: 'var(--font-mono)', color: '#60a5fa', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
+  // The path doubles as a button that opens the file in the right-hand panel.
+  pathBtn: {
+    padding: 0, background: 'none', border: 'none', textAlign: 'left', cursor: 'pointer',
+    fontFamily: 'var(--font-mono)', fontSize: '12.5px', color: '#60a5fa',
+  },
   badge: { fontSize: '11px', color: '#9ca3af', fontFamily: 'var(--font-mono)', background: 'rgba(255,255,255,0.05)', border: '1px solid var(--border)', borderRadius: '5px', padding: '1px 6px', flexShrink: 0 },
   restore: {
     marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0,
@@ -111,7 +116,7 @@ function Row({ first, last, color, pulse, children }) {
   );
 }
 
-function RestoreButton({ snapshotId }) {
+function RestoreButton({ snapshotId, onRestored }) {
   const [state, setState] = useState('idle'); // idle | loading | done | error
   if (!snapshotId) return null;
 
@@ -130,6 +135,7 @@ function RestoreButton({ snapshotId }) {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.error) throw new Error(data.error || 'Gagal memulihkan file.');
       setState('done');
+      onRestored?.();
     } catch (err) {
       console.error('[AgentTimeline] restore failed:', err.message);
       setState('error');
@@ -158,10 +164,32 @@ function RestoreButton({ snapshotId }) {
   );
 }
 
-function Node({ node, streaming, first, last }) {
-  const [open, setOpen] = useState(false);
+function Node({ node, streaming, first, last, onOpenFile, onRestored, uiPrefs = null }) {
+  // Default expand mengikuti preferensi tampilan (Pengaturan → Storage & Tampilan).
+  const defaultOpen = node.kind === 'thought' ? uiPrefs?.autoExpandThought
+    : node.kind === 'bash' ? uiPrefs?.autoExpandBash
+    : undefined;
+  const [open, setOpen] = useState(defaultOpen ?? false);
+  useEffect(() => { if (defaultOpen !== undefined) setOpen(defaultOpen); }, [defaultOpen]);
   const v = node.view || {};
   const row = { first, last, color: dotFor(node, streaming), pulse: node.status === 'running' && streaming };
+
+  /** Read/Write/Edit path — clickable when a file panel is available. */
+  const Path = ({ value, style = S.path }) => {
+    if (!value) return <span style={style}>—</span>;
+    if (!onOpenFile) return <span style={style} title={value}>{value}</span>;
+    return (
+      <button
+        type="button"
+        className="tl-path"
+        style={{ ...style, ...S.pathBtn, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}
+        title={`Buka ${value} di panel file`}
+        onClick={(e) => { e.stopPropagation(); onOpenFile(value); }}
+      >
+        {value}
+      </button>
+    );
+  };
 
   if (node.kind === 'thought') {
     return (
@@ -213,8 +241,8 @@ function Node({ node, streaming, first, last }) {
       <Row {...row} color={DOT.done} pulse={false} first={false} last={false}>
         <div style={S.head}>
           <span style={S.label}>Diff</span>
-          <span style={S.path}>{node.diff?.filePath || node.diff?.fileName || '—'}</span>
-          <RestoreButton snapshotId={node.diff?.snapshotId} />
+          <span style={S.path} title={node.diff?.filePath || node.diff?.fileName || ''}>{node.diff?.filePath || node.diff?.fileName || '—'}</span>
+          <RestoreButton snapshotId={node.diff?.snapshotId} onRestored={onRestored} />
         </div>
         <DiffBody diff={node.diff} />
       </Row>
@@ -229,7 +257,7 @@ function Node({ node, streaming, first, last }) {
         <div style={S.head}>
           <span style={S.label}>{node.label}</span>
           {node.kind === 'read'
-            ? <span style={S.path}>{target || '—'}</span>
+            ? <Path value={target} />
             : <span style={S.sub} title={target || ''}>{target || '—'}</span>}
           {node.kind !== 'read' && v.count != null && (
             <span style={S.badge}>{v.count} {node.kind === 'search' ? 'hasil' : 'item'}</span>
@@ -254,8 +282,8 @@ function Node({ node, streaming, first, last }) {
     <Row {...row} color={node.error ? DOT.error : row.color}>
       <div style={S.head}>
         <span style={S.label}>{node.label}</span>
-        <span style={S.path}>{v.path || '—'}</span>
-        <RestoreButton snapshotId={v.snapshotId} />
+        <Path value={v.path} />
+        <RestoreButton snapshotId={v.snapshotId} onRestored={onRestored} />
       </div>
       {node.kind === 'tool' && node.tool && <div style={S.subRow}>{node.tool}</div>}
       {summary && (
@@ -274,7 +302,7 @@ function Node({ node, streaming, first, last }) {
   );
 }
 
-export default function AgentTimeline({ steps, diffs, createdAt, streaming = false, answer = null }) {
+export default function AgentTimeline({ steps, diffs, createdAt, streaming = false, answer = null, onOpenFile = null, onRestored = null, uiPrefs = null }) {
   const nodes = buildTimeline(steps, diffs, streaming ? null : Date.now());
   const time = formatTime(createdAt);
   if (nodes.length === 0 && !answer) return null;
@@ -288,6 +316,9 @@ export default function AgentTimeline({ steps, diffs, createdAt, streaming = fal
           streaming={streaming}
           first={i === 0}
           last={i === nodes.length - 1 && !answer}
+          onOpenFile={onOpenFile}
+          onRestored={onRestored}
+          uiPrefs={uiPrefs}
         />
       ))}
       {answer && (

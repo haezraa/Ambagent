@@ -1,6 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { supportsVision } from '../utils/vision.js';
-import { findMentionContext } from '../utils/mention.js';
+import { appendMention, findMentionContext } from '../utils/mention.js';
 import { APPROVAL_MODES } from '../utils/approvalMode.js';
 
 const MIN_ROWS = 1;
@@ -270,6 +270,7 @@ const S = {
 export default function InputBox({
   onSend, onStop, isLoading, activeProvider, activeModel, modelLabel, onOpenModelSettings,
   mentionSource,        // { sessionId, projectPath } — where to look for files
+  mentionRequest = null, // { path, at } — the file panel asked for `@path`
   approvalMode = 'manual', onApprovalModeChange,
 }) {
   const [value, setValue] = useState('');
@@ -280,6 +281,15 @@ export default function InputBox({
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
   const mentionListRef = useRef(null);
+
+  // The file panel pressed `@ Mention`: append the path and focus the textarea.
+  const requestedMention = mentionRequest?.path;
+  const requestedMentionAt = mentionRequest?.at;
+  useEffect(() => {
+    if (!requestedMention) return;
+    setValue((prev) => appendMention(prev, requestedMention));
+    textareaRef.current?.focus();
+  }, [requestedMention, requestedMentionAt]);
 
   // ── Approval mode popover ─────────────────────────────────────────────────
   const [approvalOpen, setApprovalOpen] = useState(false);

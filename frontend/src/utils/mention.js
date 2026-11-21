@@ -27,3 +27,15 @@ export function findMentionContext(text, caret) {
   }
   return null;
 }
+
+/**
+ * Append `@path` to the draft, for the `@ Mention` button in the file viewer.
+ *
+ * @param {string} text  current textarea value
+ * @param {string} filePath  workspace-relative path
+ */
+export function appendMention(text, filePath) {
+  const token = `@${filePath}`;
+  const base = String(text ?? '').replace(/\s+$/, '');
+  return base ? `${base} ${token} ` : `${token} `;
+}

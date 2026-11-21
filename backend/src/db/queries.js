@@ -112,6 +112,13 @@ export async function deleteSession(sessionId) {
   await db.execute('DELETE FROM sessions WHERE id = ?', [sessionId]);
 }
 
+/** Hapus seluruh sesi; pesan ikut terhapus lewat ON DELETE CASCADE. */
+export async function deleteAllSessions() {
+  const db = getPool();
+  const [result] = await db.execute('DELETE FROM sessions');
+  return result.affectedRows ?? 0;
+}
+
 // ── Messages ──────────────────────────────────────────────────────────────────
 
 /**
@@ -128,10 +135,36 @@ export async function saveRawMessage(sessionId, msgObject) {
     ? msgObject.content
     : msgObject.content != null ? JSON.stringify(msgObject.content) : null;
 
-  await db.execute(
+  const [result] = await db.execute(
     'INSERT INTO messages (session_id, role, content, raw_message) VALUES (?, ?, ?, ?)',
     [sessionId, msgObject.role, content, JSON.stringify(msgObject)]
   );
+  // The insert id lets the SSE layer hand the frontend a real DB id for a fresh
+  // message, so Retry / Edit can truncate from it without reloading history.
+  return result?.insertId ?? null;
+}
+
+/**
+ * Delete one message and every message after it in the same session — the DB
+ * side of Retry / Edit. Ownership is checked first: a messageId from another
+ * session would otherwise wipe an unrelated `id >= ?` range.
+ *
+ * @param {string} sessionId
+ * @param {number} messageId
+ * @returns {Promise<{ok: boolean, deleted: number, reason?: string}>}
+ */
+export async function deleteMessagesFrom(sessionId, messageId, db = getPool()) {
+  const [rows] = await db.execute(
+    'SELECT id FROM messages WHERE id = ? AND session_id = ? LIMIT 1',
+    [messageId, sessionId]
+  );
+  if (!rows.length) return { ok: false, deleted: 0, reason: 'message_not_in_session' };
+
+  const [result] = await db.execute(
+    'DELETE FROM messages WHERE session_id = ? AND id >= ?',
+    [sessionId, messageId]
+  );
+  return { ok: true, deleted: result?.affectedRows ?? 0 };
 }
 
 /**

@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback } from 'react';
+import { sliceForEdit, sliceForRetry } from '../utils/chatEdits.js';
 
 function parseSseChunk(buffer) {
   const results = [];
@@ -20,7 +21,7 @@ function parseSseChunk(buffer) {
   return results;
 }
 
-export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode = 'manual' }) {
+export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode = 'manual', uiPrefs = null }) {
   const [messages, setMessages]           = useState([]);
   const [isLoading, setIsLoading]         = useState(false);
   const [pendingApproval, setPendingApproval] = useState(null);
@@ -29,6 +30,11 @@ export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode
   // to hold a neutral pane instead of flashing the welcome screen between
   // sessions.
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+
+  // Latest list, for Retry / Edit callbacks: dependency-array-free so memoised
+  // bubbles keep their identity while the stream re-renders the list.
+  const messagesRef = useRef([]);
+  messagesRef.current = messages;
 
   // Ref tracks the current streaming assistant message ID
   const streamingMsgId = useRef(null);
@@ -88,6 +94,8 @@ export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode
       if (!Array.isArray(history)) return;
       const mapped = history.map((m) => ({
         id: String(m.id ?? Math.random()),
+        // DB row id — the truncate target for Retry / Edit on a reloaded session.
+        dbId: m.id ?? null,
         role: m.role,
         content: m.content ?? '',
         images: Array.isArray(m.images) ? m.images : [],
@@ -162,6 +170,9 @@ export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode
           sessionId,
           message: trimmed,
           approvalMode,
+          ...(uiPrefs ? { uiPrefs } : {}),
+          // Echoed back by the stream with the DB row id of this message.
+          clientMessageId: userId,
           ...(images.length > 0 ? { images } : {}),
           // Draft chat: the workspace picked before the first message.
           ...(!sessionId && draftProjectPath ? { projectPath: draftProjectPath } : {}),
@@ -197,6 +208,18 @@ export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode
             case 'session_renamed':
               // Backend auto-titled the session from the first user message.
               if (onAutoTitle) onAutoTitle(data.sessionId, data.title);
+              break;
+
+            case 'message_saved':
+              // Row id of a just-persisted bubble: for the user message by its
+              // client id, for the answer on the streaming bubble itself.
+              if (data.role === 'user') {
+                if (data.clientMessageId) {
+                  updateMessage(data.clientMessageId, (msg) => ({ ...msg, dbId: data.messageId }));
+                }
+              } else {
+                updateMessage(msgId, (msg) => ({ ...msg, dbId: data.messageId }));
+              }
               break;
 
             case 'thinking':
@@ -321,7 +344,7 @@ export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode
     }
   // sessionId, onSessionCreated and onAutoTitle are the only external deps that
   // matter; isLoading is intentionally read via ref to avoid stale closures.
-  }, [sessionId, onSessionCreated, onAutoTitle, updateMessage, approvalMode]);
+  }, [sessionId, onSessionCreated, onAutoTitle, updateMessage, approvalMode, uiPrefs]);
 
   /** Stop the running stream (Stop button). Safe to call when idle. */
   const stopGeneration = useCallback(() => {
@@ -329,6 +352,55 @@ export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode
     stoppedByUserRef.current = true;
     abortRef.current.abort();
   }, []);
+
+  /**
+   * Delete a message and everything after it from MySQL. Best-effort: the DB
+   * may be unreachable, and the local list is trimmed either way.
+   */
+  const truncateFrom = useCallback(async (sid, dbId) => {
+    if (!sid || !dbId) return false;
+    try {
+      const r = await fetch(`/api/sessions/${sid}/messages/from/${dbId}`, { method: 'DELETE' });
+      if (!r.ok) {
+        console.warn('[useChat] truncate failed:', r.status);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.warn('[useChat] truncate error:', err.message);
+      return false;
+    }
+  }, []);
+
+  /**
+   * Send an edited user message. The old turn is truncated FIRST: the resent
+   * message is inserted with a fresh row id, so truncating afterwards would
+   * delete the message we just sent.
+   */
+  const editMessage = useCallback(async (messageId, text) => {
+    if (isLoadingRef.current) return;
+    const edited = String(text ?? '').trim();
+    const { list, target } = sliceForEdit(messagesRef.current, messageId);
+    if (!target || !edited) return;
+
+    await truncateFrom(sessionId, target.dbId);
+    setMessages(list);
+    await sendMessage(edited, target.images || []);
+  }, [sessionId, sendMessage, truncateFrom]);
+
+  /**
+   * Re-run the turn behind an assistant message (failed / rate-limited answer)
+   * with the provider and model selected right now.
+   */
+  const retryMessage = useCallback(async (messageId) => {
+    if (isLoadingRef.current) return;
+    const { list, prompt } = sliceForRetry(messagesRef.current, messageId);
+    if (!prompt) return;
+
+    await truncateFrom(sessionId, prompt.dbId);
+    setMessages(list);
+    await sendMessage(prompt.content || '', prompt.images || []);
+  }, [sessionId, sendMessage, truncateFrom]);
 
   const approveAction = useCallback(async (requestId, approved) => {
     // Clear modal immediately so UI is responsive
@@ -354,5 +426,6 @@ export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode
   return {
     messages, isLoading, isLoadingHistory, pendingApproval,
     sendMessage, stopGeneration, approveAction, loadHistory, shouldSkipHistoryLoad, setMessages,
+    editMessage, retryMessage,
   };
 }

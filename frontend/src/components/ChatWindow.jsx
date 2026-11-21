@@ -3,9 +3,13 @@ import { useChat } from '../hooks/useChat.js';
 import MessageBubble from './MessageBubble.jsx';
 import ApprovalDialog from './ApprovalDialog.jsx';
 import InputBox from './InputBox.jsx';
+import RightFileSidebar from './RightFileSidebar.jsx';
 import WorkspaceModal from './WorkspaceModal.jsx';
 import ModelModal from './ModelModal.jsx';
+import { mutationCount } from '../utils/agentSteps.js';
 import { APPROVAL_MODE_KEY, isValidApprovalMode } from '../utils/approvalMode.js';
+
+const FILE_PANEL_KEY = 'ambagent.filePanel';
 
 // Folder icon (SVG inline, thesvg.org style)
 const IconFolder = ({ size = 14 }) => (
@@ -30,8 +34,17 @@ const IconSidebar = ({ size = 16 }) => (
   </svg>
 );
 
+// Mirror of IconSidebar: the file panel hugs the right edge.
+const IconPanelRight = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/>
+  </svg>
+);
+
 const S = {
-  container: { display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0, background: 'var(--bg-primary)' },
+  shell: { display: 'flex', height: '100%', minWidth: 0, overflow: 'hidden' },
+  container: { display: 'flex', flexDirection: 'column', flex: 1, height: '100%', minWidth: 0, background: 'var(--bg-primary)' },
+  panelToggleActive: { color: 'var(--text-primary)', background: 'rgba(255,255,255,0.08)' },
   header: {
     flexShrink: 0,
     padding: '14px 24px',
@@ -130,7 +143,7 @@ const S = {
 
 export default function ChatWindow({
   sessionId, sessionTitle, projectPath, onWorkspaceChange, onSessionCreated, onAutoTitle,
-  sidebarCollapsed, onToggleSidebar,
+  sidebarCollapsed, onToggleSidebar, uiPrefs = null, defaultApprovalMode = null,
 }) {
   const [approvalMode, setApprovalMode] = useState(() => {
     try {
@@ -141,11 +154,24 @@ export default function ChatWindow({
     }
   });
   useEffect(() => {
+    if (!approvalTouched.current) return; // default aplikasi tidak ikut dipersist
     try { localStorage.setItem(APPROVAL_MODE_KEY, approvalMode); } catch (_) { /* private mode */ }
   }, [approvalMode]);
+  // Default Approval Mode dari Pengaturan aplikasi — hanya bila user belum
+  // pernah memilih sendiri (tidak ada nilai tersimpan di localStorage).
+  const approvalTouched = useRef(false);
+  useEffect(() => {
+    if (approvalTouched.current) return;
+    try { if (localStorage.getItem(APPROVAL_MODE_KEY)) return; } catch (_) { return; }
+    if (isValidApprovalMode(defaultApprovalMode)) setApprovalMode(defaultApprovalMode);
+  }, [defaultApprovalMode]);
+  const handleApprovalModeChange = useCallback((mode) => {
+    approvalTouched.current = true;
+    setApprovalMode(mode);
+  }, []);
 
-  const { messages, isLoading, isLoadingHistory, pendingApproval, sendMessage, stopGeneration, approveAction, loadHistory, shouldSkipHistoryLoad } =
-    useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode });
+  const { messages, isLoading, isLoadingHistory, pendingApproval, sendMessage, stopGeneration, approveAction, loadHistory, shouldSkipHistoryLoad, editMessage, retryMessage } =
+    useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode, uiPrefs });
 
   const messagesEndRef = useRef(null);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -154,6 +180,29 @@ export default function ChatWindow({
   const [iconBroken, setIconBroken] = useState(false);
   // Folder chosen while the chat is still a draft (no session row yet).
   const [draftProjectPath, setDraftProjectPath] = useState(null);
+  // Right-hand file panel — closed by default so the chat keeps its room.
+  const [filePanelOpen, setFilePanelOpen] = useState(() => localStorage.getItem(FILE_PANEL_KEY) === '1');
+  const [fileRefreshKey, setFileRefreshKey] = useState(0);
+  const [openFileRequest, setOpenFileRequest] = useState(null);
+  const [mentionRequest, setMentionRequest] = useState(null);
+
+  const toggleFilePanel = useCallback(() => {
+    setFilePanelOpen((open) => {
+      localStorage.setItem(FILE_PANEL_KEY, open ? '0' : '1');
+      return !open;
+    });
+  }, []);
+
+  // A blue path in the timeline: open the panel on that file.
+  const openFileInPanel = useCallback((path) => {
+    if (!path) return;
+    setFilePanelOpen(true);
+    localStorage.setItem(FILE_PANEL_KEY, '1');
+    setOpenFileRequest({ path, at: Date.now() });
+  }, []);
+
+  const mentionFile = useCallback((path) => setMentionRequest({ path, at: Date.now() }), []);
+  const refreshFiles = useCallback(() => setFileRefreshKey((n) => n + 1), []);
 
   useEffect(() => {
     if (sessionId) setDraftProjectPath(null);   // once persisted, the session owns it
@@ -203,6 +252,16 @@ export default function ChatWindow({
   const showWelcome = messages.length === 0 && !isLoadingHistory && !isLoading;
   const showHistorySkeleton = isLoadingHistory && messages.length === 0;
 
+  // Agent finished a write/edit/delete → the tree (and the open file) on disk
+  // changed. `mutationCount` only ever grows, so a change means "refetch".
+  const mutations = mutationCount(messages);
+  const lastMutationsRef = useRef(mutations);
+  useEffect(() => {
+    if (mutations === lastMutationsRef.current) return;
+    lastMutationsRef.current = mutations;
+    setFileRefreshKey((n) => n + 1);
+  }, [mutations]);
+
   const inputBox = (
     <InputBox
       onSend={(text, images) => sendMessage(text, images, draftProjectPath)}
@@ -213,12 +272,14 @@ export default function ChatWindow({
       modelLabel={llmLabel}
       onOpenModelSettings={() => setModelOpen(true)}
       approvalMode={approvalMode}
-      onApprovalModeChange={setApprovalMode}
+      onApprovalModeChange={handleApprovalModeChange}
       mentionSource={{ sessionId, projectPath: effectiveProjectPath }}
+      mentionRequest={mentionRequest}
     />
   );
 
   return (
+    <div style={S.shell}>
     <div style={S.container}>
       {/* Header */}
       <div style={S.header}>
@@ -261,6 +322,25 @@ export default function ChatWindow({
           <IconFolder />
           <span style={S.workspaceName}>{workspaceLabel || 'Pilih workspace'}</span>
         </button>
+
+        {/* File panel toggle — sits just left of the workspace badge */}
+        <button
+          style={{ ...S.sidebarToggle, ...(filePanelOpen ? S.panelToggleActive : null) }}
+          onClick={toggleFilePanel}
+          title={filePanelOpen ? 'Sembunyikan panel file' : 'Tampilkan panel file & kode'}
+          aria-label={filePanelOpen ? 'Sembunyikan panel file' : 'Tampilkan panel file & kode'}
+          aria-pressed={filePanelOpen}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.background = 'rgba(255,255,255,0.08)';
+            e.currentTarget.style.color = 'var(--text-primary)';
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.background = filePanelOpen ? 'rgba(255,255,255,0.08)' : 'transparent';
+            e.currentTarget.style.color = filePanelOpen ? 'var(--text-primary)' : 'var(--text-muted)';
+          }}
+        >
+          <IconPanelRight />
+        </button>
       </div>
 
       {showWelcome ? (
@@ -299,7 +379,18 @@ export default function ChatWindow({
       ) : (
         <>
           <div style={S.messages}>
-            {messages.map((msg) => <MessageBubble key={msg.id} message={msg} />)}
+            {messages.map((msg) => (
+              <MessageBubble
+                key={msg.id}
+                message={msg}
+                disabled={isLoading}
+                onEdit={editMessage}
+                onRetry={retryMessage}
+                onOpenFile={openFileInPanel}
+                onRestored={refreshFiles}
+                uiPrefs={uiPrefs}
+              />
+            ))}
 
             {isLoading && lastMessage?.status === 'streaming' && !lastMessage?.content && (
               <div style={S.typingRow}>
@@ -347,6 +438,19 @@ export default function ChatWindow({
           onDraftSelect={setDraftProjectPath}
         />
       )}
+    </div>
+
+    {/* Right-hand File Explorer + Code Viewer */}
+    {filePanelOpen && (
+      <RightFileSidebar
+        sessionId={sessionId}
+        projectPath={effectiveProjectPath}
+        refreshKey={fileRefreshKey}
+        openFileRequest={openFileRequest}
+        onMention={mentionFile}
+        onClose={toggleFilePanel}
+      />
+    )}
     </div>
   );
 }

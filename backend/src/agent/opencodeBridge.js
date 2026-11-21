@@ -312,11 +312,13 @@ function eventSessionId(event) {
 export async function runOpencodeTurn({
   message, images = [], projectRoot, emit, waitForApproval,
   approvalMode = 'manual', signal, sessionId,
+  maxToolSteps, globalSystemPrompt = '',
 }) {
   const root = path.resolve(projectRoot);
   let server;
   let opencodeSessionId;
   let pendingRules = null;
+  let pendingGlobal = null;
 
   try {
     server = await ensureServer(projectRoot);
@@ -327,6 +329,10 @@ export async function runOpencodeTurn({
       // needs forwarding, and only on the first turn, so the rules are not
       // repeated (and re-billed) on every prompt of the session.
       pendingRules = loadProjectRules(root).ambagentMd;
+      // Instruksi global (Pengaturan aplikasi) ikut dikirim sekali di turn pertama.
+      if (typeof globalSystemPrompt === 'string' && globalSystemPrompt.trim()) {
+        pendingGlobal = globalSystemPrompt.trim();
+      }
     }
   } catch (err) {
     // A server that died since the last turn must not poison this workspace:
@@ -336,7 +342,7 @@ export async function runOpencodeTurn({
     throw err;
   }
 
-  const turn = createTurn({ server, opencodeSessionId, emit, waitForApproval, approvalMode });
+  const turn = createTurn({ server, opencodeSessionId, emit, waitForApproval, approvalMode, maxToolSteps });
   server.turns.set(opencodeSessionId, turn);
 
   try {
@@ -348,7 +354,7 @@ export async function runOpencodeTurn({
 
     // Raw POST: the generated SDK maps the body as `{ prompt: {...} }`, but the
     // running server takes the prompt fields flat (`{ text, files }`).
-    await ocPost(server, `/api/session/${opencodeSessionId}/prompt`, buildPrompt({ message, images, rules: pendingRules }));
+    await ocPost(server, `/api/session/${opencodeSessionId}/prompt`, buildPrompt({ message, images, rules: pendingRules, globalPrompt: pendingGlobal }));
 
     await turn.done;
     return {
@@ -396,10 +402,14 @@ function parseModelRef(model) {
  * `rules` (AMBAGENT.md content) is prefixed on the session's first prompt only:
  * OpenCode v2.2.0 already picks up AGENTS.md from its working directory.
  */
-function buildPrompt({ message, images, rules = null }) {
+function buildPrompt({ message, images, rules = null, globalPrompt = null }) {
+  // Instruksi global + aturan project hanya menempel di prompt pertama sesi.
+  const sections = [];
+  if (globalPrompt) sections.push(`GLOBAL USER INSTRUCTIONS — berlaku untuk seluruh sesi ini:\n\n${globalPrompt}`);
+  if (rules) sections.push(`PROJECT-SPECIFIC INSTRUCTIONS (AMBAGENT.md) — berlaku untuk seluruh sesi ini:\n\n${rules}`);
   const parts = {
-    text: rules
-      ? `PROJECT-SPECIFIC INSTRUCTIONS (AMBAGENT.md) — berlaku untuk seluruh sesi ini:\n\n${rules}\n\n---\n\n${message}`
+    text: sections.length
+      ? `${sections.join('\n\n---\n\n')}\n\n---\n\n${message}`
       : message,
   };
   const files = [];
@@ -417,7 +427,7 @@ function buildPrompt({ message, images, rules = null }) {
   return parts;
 }
 
-function createTurn({ server, opencodeSessionId, emit, waitForApproval, approvalMode }) {
+function createTurn({ server, opencodeSessionId, emit, waitForApproval, approvalMode, maxToolSteps }) {
   let resolveDone;
   const turn = {
     server,
@@ -425,6 +435,8 @@ function createTurn({ server, opencodeSessionId, emit, waitForApproval, approval
     emit,
     waitForApproval,
     approvalMode,
+    /** Batas langkah tool dari Pengaturan aplikasi (null = tanpa batas khusus). */
+    maxToolSteps     : Number.isInteger(maxToolSteps) && maxToolSteps > 0 ? maxToolSteps : null,
     text             : '',
     toolCalls        : [],
     toolResults      : [],
@@ -483,6 +495,8 @@ function createTurn({ server, opencodeSessionId, emit, waitForApproval, approval
 async function handleEvent(turn, event) {
   const data = event.data || {};
   if (data.sessionID && data.sessionID !== turn.opencodeSessionId) return;
+  // Turn sudah selesai (idle/limit/timeout/abort) — event sisa diabaikan.
+  if (turn.finished) return;
 
   switch (event.type) {
     case 'session.text.delta':
@@ -507,6 +521,20 @@ async function handleEvent(turn, event) {
       // `foldUiHistory` uses to re-attach each result on reload.
       turn.toolCalls.push({ name: toolName, args, id: data.id });
       turn.emit('tool_call', { tool: toolName, args });
+
+      // Batas langkah tool (Pengaturan aplikasi): hentikan rapi, pesan tersimpan.
+      if (turn.maxToolSteps && turn.toolCalls.length >= turn.maxToolSteps) {
+        const limitText = `⚠️ Batas langkah tool tercapai (${turn.maxToolSteps}x). Agent berhenti tanpa jawaban akhir — coba pecah permintaan menjadi langkah yang lebih kecil.`;
+        turn.emit('iteration_limit', {
+          summary   : `Agent menggunakan semua ${turn.maxToolSteps} langkah tool tanpa jawaban akhir.`,
+          iterations: turn.maxToolSteps,
+        });
+        if (!turn.text.trim()) turn.text = limitText;
+        try {
+          await turn.server.client.v2.session.interrupt({ sessionID: turn.opencodeSessionId });
+        } catch (_) { /* server sudah berhenti sendiri */ }
+        turn.finish('limit');
+      }
       return;
     }
 
