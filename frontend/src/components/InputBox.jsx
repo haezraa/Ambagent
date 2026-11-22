@@ -2,6 +2,7 @@ import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { supportsVision } from '../utils/vision.js';
 import { appendMention, findMentionContext } from '../utils/mention.js';
 import { APPROVAL_MODES } from '../utils/approvalMode.js';
+import ProviderIcon from './ProviderIcon.jsx';
 
 const MIN_ROWS = 1;
 const MAX_ROWS = 8;
@@ -22,15 +23,6 @@ const IconArrowUp = () => (
 const IconPaperclip = ({ size = 17 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
-  </svg>
-);
-const IconChip = ({ size = 13 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/>
-    <line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/>
-    <line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/>
-    <line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/>
-    <line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>
   </svg>
 );
 const IconX = ({ size = 11 }) => (
@@ -656,7 +648,7 @@ export default function InputBox({
               e.currentTarget.style.background = 'rgba(255,255,255,0.05)';
             }}
           >
-            <IconChip />
+            <ProviderIcon providerId={activeProvider} size={14} />
             <span style={S.modelName}>{modelLabel || 'Model'}</span>
           </button>
 

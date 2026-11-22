@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import ProviderIcon from './ProviderIcon.jsx';
+import ModelSelect, { CUSTOM_MODEL_OPTION } from './ModelSelect.jsx';
 
 // ── Icons (SVG inline, thesvg.org style) ─────────────────────────────────────
 const IconCpu = ({ size = 16 }) => (
@@ -86,10 +88,11 @@ const S = {
   },
   providerGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' },
   providerBtn: {
-    display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '2px',
+    display: 'flex', alignItems: 'center', gap: '10px',
     background: 'rgba(0,0,0,0.22)', border: '1px solid var(--border)', borderRadius: '10px',
     padding: '9px 11px', cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left',
   },
+  providerText: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 },
   providerLabel: { fontSize: '12.5px', fontWeight: 600, color: 'var(--text-primary)' },
   providerMeta: { fontSize: '10.5px', color: 'var(--text-muted)' },
   row: { display: 'flex', gap: '8px' },
@@ -97,11 +100,6 @@ const S = {
     flex: 1, minWidth: 0, background: 'rgba(0,0,0,0.35)', border: '1px solid var(--border)',
     borderRadius: '8px', padding: '9px 12px', color: 'var(--text-primary)',
     fontFamily: 'var(--font-mono)', fontSize: '12.5px', outline: 'none',
-  },
-  select: {
-    flex: 1, minWidth: 0, background: 'rgba(0,0,0,0.35)', border: '1px solid var(--border)',
-    borderRadius: '8px', padding: '9px 12px', color: 'var(--text-primary)',
-    fontFamily: 'inherit', fontSize: '12.5px', outline: 'none', cursor: 'pointer',
   },
   keyWrap: { position: 'relative', display: 'flex', flex: 1, minWidth: 0 },
   eyeBtn: {
@@ -143,15 +141,22 @@ const S = {
   loading: { padding: '30px 10px', textAlign: 'center', fontSize: '13px', color: 'var(--text-muted)' },
 };
 
-const CUSTOM = '__custom__';
+const CUSTOM = CUSTOM_MODEL_OPTION;
 
-export function LlmProviderPanel({ onClose, onSaved }) {
-  const [settings, setSettings]   = useState(null);
-  const [providerId, setProvider] = useState(null);
-  const [model, setModel]         = useState('');
-  const [customMode, setCustom]   = useState(false);
+export function LlmProviderPanel({ onClose, onSaved, initialSettings = null }) {
+  // Preloaded settings (settings tab, SSR harness) seed the fields directly — the
+  // fetch effect below bails out when they are present.
+  const preloaded = initialSettings
+    ? initialSettings.providers?.find((p) => p.id === initialSettings.activeProvider) || null
+    : null;
+  const [settings, setSettings]   = useState(initialSettings);
+  const [providerId, setProvider] = useState(initialSettings?.activeProvider || null);
+  const [model, setModel]         = useState(initialSettings?.activeModel || preloaded?.defaultModel || '');
+  const [customMode, setCustom]   = useState(
+    Boolean(initialSettings) && !preloaded?.models?.includes(initialSettings.activeModel)
+  );
   const [apiKey, setApiKey]       = useState('');
-  const [baseUrl, setBaseUrl]     = useState('');
+  const [baseUrl, setBaseUrl]     = useState(preloaded?.baseUrl || '');
   const [showKey, setShowKey]     = useState(false);
   const [loadError, setLoadError] = useState(null);
   const [testResult, setTestResult] = useState(null);
@@ -164,6 +169,7 @@ export function LlmProviderPanel({ onClose, onSaved }) {
 
   // ── Load current settings ──────────────────────────────────────────────────
   useEffect(() => {
+    if (initialSettings) return; // preloaded (e.g. SSR harness) — nothing to fetch
     let cancelled = false;
     (async () => {
       try {
@@ -335,13 +341,16 @@ export function LlmProviderPanel({ onClose, onSaved }) {
                       background: active ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.22)',
                     }}
                   >
-                    <span style={S.providerLabel}>{p.label}</span>
-                    <span style={S.providerMeta}>
-                      {p.requiresKey
-                        ? (p.apiKeySet ? 'API key tersimpan' : 'butuh API key')
-                        : p.optionalKey
-                          ? (p.apiKeySet ? 'key tersimpan (opsional)' : 'key opsional')
-                          : 'tanpa API key'}
+                    <ProviderIcon providerId={p.id} size={20} />
+                    <span style={S.providerText}>
+                      <span style={S.providerLabel}>{p.label}</span>
+                      <span style={S.providerMeta}>
+                        {p.requiresKey
+                          ? (p.apiKeySet ? 'API key tersimpan' : 'butuh API key')
+                          : p.optionalKey
+                            ? (p.apiKeySet ? 'key tersimpan (opsional)' : 'key opsional')
+                            : 'tanpa API key'}
+                      </span>
                     </span>
                   </button>
                 );
@@ -376,16 +385,16 @@ export function LlmProviderPanel({ onClose, onSaved }) {
             {/* Model */}
             <div style={S.label}>Model</div>
             <div style={S.row}>
-              <select
-                style={S.select}
-                value={customMode ? CUSTOM : model}
-                onChange={(e) => handleModelSelect(e.target.value)}
-              >
-                {modelOptions.map((m) => (
-                  <option key={m} value={m} style={{ background: 'var(--bg-card)' }}>{m}</option>
-                ))}
-                <option value={CUSTOM} style={{ background: 'var(--bg-card)' }}>Custom model ID…</option>
-              </select>
+              <ModelSelect
+                key={providerId || 'no-provider'}
+                models={modelOptions}
+                value={model}
+                onChange={handleModelSelect}
+                isCustomMode={customMode}
+                onSelectCustomMode={() => handleModelSelect(CUSTOM)}
+                placeholder="Pilih model"
+                disabled={!provider}
+              />
               <button
                 style={{ ...S.smallBtn, ...(loadingModels ? S.btnDisabled : {}) }}
                 onClick={loadModels}
@@ -509,7 +518,7 @@ export function LlmProviderPanel({ onClose, onSaved }) {
 }
 
 /** Modal shell (backdrop + header + Esc) around the shared provider panel. */
-export default function ModelModal({ onClose, onSaved }) {
+export default function ModelModal({ onClose, onSaved, initialSettings = null }) {
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -533,7 +542,7 @@ export default function ModelModal({ onClose, onSaved }) {
         <button style={S.closeBtn} onClick={onClose} aria-label="Tutup"><IconClose /></button>
         </div>
         <hr style={S.divider} />
-        <LlmProviderPanel onClose={onClose} onSaved={onSaved} />
+        <LlmProviderPanel onClose={onClose} onSaved={onSaved} initialSettings={initialSettings} />
       </div>
     </div>
   );

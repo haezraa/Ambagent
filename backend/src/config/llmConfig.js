@@ -29,7 +29,7 @@ function normalizeOpenAiBase(url, fallback) {
   return `${raw}/v1`;
 }
 
-/** Providers with an explicit, non-`/v1` base (Gemini, GitHub Models) are used as-is. */
+/** Providers with an explicit, non-`/v1` base (Gemini) are used as-is. */
 function trimBase(url, fallback) {
   const raw = (url || fallback || '').trim().replace(/\/+$/, '');
   if (!raw) return fallback;
@@ -126,24 +126,6 @@ export function getProviders() {
       note: 'Banyak model gratis (suffix `:free`). Rate limit harian per akun.',
     },
     {
-      id: 'github',
-      label: 'GitHub Models',
-      baseUrl: baseUrlFor('github', trimBase(process.env.GITHUB_MODELS_BASE_URL, 'https://models.inference.ai.azure.com')),
-      requiresKey: true,
-      envKeys: ['GITHUB_MODELS_API_KEY', 'GITHUB_TOKEN'],
-      defaultModel: 'gpt-4o-mini',
-      models: [
-        'gpt-4o-mini',
-        'gpt-4o',
-        'gpt-4.1-mini',
-        'Llama-3.3-70B-Instruct',
-        'Mistral-large-2411',
-        'DeepSeek-V3-0324',
-        'Phi-4',
-      ],
-      note: 'Free tier dengan Personal Access Token GitHub (scope `models:read`). Struktur /models di sini berbeda dari OpenAI standar — pakai "Custom model ID" bila daftar tidak muncul.',
-    },
-    {
       id: 'groq',
       label: 'Groq',
       baseUrl: baseUrlFor('groq', trimBase(process.env.GROQ_BASE_URL, 'https://api.groq.com/openai/v1')),
@@ -161,33 +143,6 @@ export function getProviders() {
       note: 'Free tier (rate limit harian). Model di daftar ini mendukung tool-calling.',
     },
     {
-      id: 'cerebras',
-      label: 'Cerebras',
-      baseUrl: baseUrlFor('cerebras', trimBase(process.env.CEREBRAS_BASE_URL, 'https://api.cerebras.ai/v1')),
-      requiresKey: true,
-      envKeys: ['CEREBRAS_API_KEY'],
-      defaultModel: 'llama-3.3-70b',
-      models: ['llama-3.3-70b', 'llama3.1-8b', 'qwen-3-32b', 'qwen-3-coder-480b', 'gpt-oss-120b'],
-      note: 'Free tier harian. Inferensi tercepat — model di daftar ini mendukung tool-calling.',
-    },
-    {
-      id: 'mistral',
-      label: 'Mistral AI',
-      baseUrl: baseUrlFor('mistral', trimBase(process.env.MISTRAL_BASE_URL, 'https://api.mistral.ai/v1')),
-      requiresKey: true,
-      envKeys: ['MISTRAL_API_KEY'],
-      defaultModel: 'mistral-small-latest',
-      models: [
-        'mistral-small-latest',
-        'mistral-medium-latest',
-        'mistral-large-latest',
-        'codestral-latest',
-        'devstral-small-latest',
-        'ministral-8b-latest',
-      ],
-      note: 'Free tier "Experiment" (rate limit ketat). Small/Medium/Large + Codestral mendukung tool-calling.',
-    },
-    {
       id: 'nvidia',
       label: 'NVIDIA NIM',
       baseUrl: baseUrlFor('nvidia', trimBase(process.env.NVIDIA_BASE_URL, 'https://integrate.api.nvidia.com/v1')),
@@ -203,37 +158,6 @@ export function getProviders() {
         'deepseek-ai/deepseek-r1',
       ],
       note: 'Free kredit lewat build.nvidia.com (key `nvapi-...`). Banyak model di sini mendukung tool-calling.',
-    },
-    {
-      id: 'sambanova',
-      label: 'SambaNova Cloud',
-      baseUrl: baseUrlFor('sambanova', trimBase(process.env.SAMBANOVA_BASE_URL, 'https://api.sambanova.ai/v1')),
-      requiresKey: true,
-      envKeys: ['SAMBANOVA_API_KEY'],
-      defaultModel: 'Meta-Llama-3.3-70B-Instruct',
-      models: [
-        'Meta-Llama-3.3-70B-Instruct',
-        'Meta-Llama-3.1-8B-Instruct',
-        'DeepSeek-V3-0324',
-        'Qwen3-32B',
-        'gpt-oss-120b',
-      ],
-      note: 'Free tier (rate limit per menit). Llama/Qwen/gpt-oss di sini mendukung tool-calling.',
-    },
-    {
-      id: 'nous',
-      label: 'Nous Research',
-      baseUrl: baseUrlFor('nous', trimBase(process.env.NOUS_BASE_URL, 'https://inference-api.nousresearch.com/v1')),
-      requiresKey: true,
-      envKeys: ['NOUS_API_KEY', 'NOUSRESEARCH_API_KEY'],
-      defaultModel: 'NousResearch/Hermes-4-70B',
-      models: [
-        'NousResearch/Hermes-4-70B',
-        'NousResearch/Hermes-4-405B',
-        'Hermes-4-70B',
-        'DeepHermes-3-Llama-3-8B-Preview',
-      ],
-      note: 'Portal Nous (free tier). Hermes 4 mendukung tool-calling.',
     },
     {
       id: 'custom',
@@ -324,16 +248,24 @@ export function maskApiKey(providerId) {
 // ── Active configuration ─────────────────────────────────────────────────────
 
 /**
+ * Providers dropped from the registry. A persisted `activeProvider` pointing
+ * at one of them (including the older deepseek/openai entries) migrates to
+ * Ollama instead of erroring.
+ */
+const REMOVED_PROVIDERS = new Set(['github', 'cerebras', 'mistral', 'sambanova', 'nous', 'deepseek', 'openai']);
+
+/**
  * Active provider/model, resolved as: settings file → .env → provider default.
- * An unknown provider in the file falls back to Ollama.
+ * An unknown or removed provider in the file falls back to Ollama.
  */
 export function getActiveConfig() {
   const settings = readSettingsFile();
   const providers = getProviders();
 
+  const savedProvider = REMOVED_PROVIDERS.has(settings.activeProvider) ? null : settings.activeProvider;
   const envProvider = (process.env.LLM_PROVIDER || '').trim();
   const providerId =
-    providers.find((p) => p.id === settings.activeProvider)?.id ||
+    providers.find((p) => p.id === savedProvider)?.id ||
     providers.find((p) => p.id === envProvider)?.id ||
     'ollama';
 

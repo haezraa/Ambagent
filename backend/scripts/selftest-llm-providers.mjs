@@ -28,24 +28,18 @@ const check = (label, ok, extra = '') => {
 const write = (obj) => fs.writeFileSync(process.env.LLM_SETTINGS_FILE, JSON.stringify(obj, null, 2));
 
 // ── 1. Registry contents ─────────────────────────────────────────────────────
-const EXISTING = ['ollama', 'gemini', 'openrouter'];
-const ADDED = ['github', 'groq', 'cerebras', 'mistral', 'nvidia', 'sambanova', 'nous', 'custom'];
+const ACTIVE = ['ollama', 'gemini', 'openrouter', 'groq', 'nvidia', 'custom'];
+const REMOVED = ['github', 'cerebras', 'mistral', 'sambanova', 'nous', 'deepseek', 'openai'];
 const ids = getProviders().map((p) => p.id);
 
-check('kept ollama/gemini/openrouter', EXISTING.every((id) => ids.includes(id)), ids.join(', '));
-check('added the 8 free-tier providers', ADDED.every((id) => ids.includes(id)), ADDED.filter((id) => !ids.includes(id)).join(', '));
-check('paid providers removed', !ids.includes('deepseek') && !ids.includes('openai'), ids.join(', '));
-check('no leftover provider entry', ids.length === EXISTING.length + ADDED.length, String(ids.length));
+check('all 6 active providers present', ACTIVE.every((id) => ids.includes(id)), ids.join(', '));
+check('removed providers gone from registry', REMOVED.every((id) => !ids.includes(id)), ids.join(', '));
+check('no leftover provider entry', ids.length === ACTIVE.length, String(ids.length));
 
 // ── 2. Default base URLs match the spec ──────────────────────────────────────
 const SPEC = {
-  github: 'https://models.inference.ai.azure.com',
   groq: 'https://api.groq.com/openai/v1',
-  cerebras: 'https://api.cerebras.ai/v1',
-  mistral: 'https://api.mistral.ai/v1',
   nvidia: 'https://integrate.api.nvidia.com/v1',
-  sambanova: 'https://api.sambanova.ai/v1',
-  nous: 'https://inference-api.nousresearch.com/v1',
 };
 for (const [id, url] of Object.entries(SPEC)) {
   check(`default baseUrl ${id}`, getProvider(id).baseUrl === url, getProvider(id).baseUrl);
@@ -98,12 +92,17 @@ check('custom resolves without an API key', custom.ok === true, custom.error || 
 check('custom chat URL is base + /chat/completions', custom.url === 'https://vllm.local/v1/chat/completions', custom.url);
 
 // ── 7. Migration of a stale settings file ────────────────────────────────────
-for (const stale of ['openai', 'deepseek', 'gpt-5-turbo']) {
+for (const stale of ['openai', 'deepseek', 'gpt-5-turbo', 'github', 'cerebras', 'mistral', 'sambanova', 'nous']) {
   write({ activeProvider: stale, activeModel: 'stub', apiKeys: { [stale]: 'sk-old' } });
   const active = getActiveConfig();
   check(`stale activeProvider "${stale}" falls back to ollama`, active.providerId === 'ollama', active.providerId);
   check(`stale provider "${stale}" still yields a usable config`, active.model.length > 0 && /\/chat\/completions$/.test(resolveRequestConfig({ providerId: active.providerId }).url || ''));
   check(`stale provider "${stale}" removed from public settings`, getPublicSettings().providers.every((p) => p.id !== stale));
+}
+for (const gone of ['github', 'cerebras', 'mistral', 'sambanova', 'nous']) {
+  check(`saveSettings rejects removed provider "${gone}" (activeProvider)`, saveSettings({ activeProvider: gone }).ok === false);
+  check(`saveSettings rejects removed provider "${gone}" (apiKeys)`, saveSettings({ apiKeys: { [gone]: 'sk-x' } }).ok === false);
+  check(`saveSettings rejects removed provider "${gone}" (baseUrls)`, saveSettings({ baseUrls: { [gone]: 'https://x.dev/v1' } }).ok === false);
 }
 write({});
 check('empty settings file handled', getActiveConfig().providerId === 'ollama' && getProvider('ollama').requiresKey === false);

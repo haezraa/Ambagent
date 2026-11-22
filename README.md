@@ -15,7 +15,7 @@ Setiap chat punya **workspace sendiri** (`project_path` per session), dan engine
 | **Dark Monochrome WebUI** | React 18 + Vite, design token di `frontend/src/index.css` (accent putih, permukaan `#141416` / `#0e0e10`) |
 | **Hybrid Engine** | OpenCode v2.2.0 via `@opencode-ai/sdk/v2` sebagai engine utama; `agentLoop` native dipakai otomatis bila server OpenCode tidak siap atau gagal di tengah turn |
 | **Per-Session Workspace** | Folder proyek diatur per chat (`PATCH /api/sessions/:id/workspace`); semua path tool dikunci ke root workspace tersebut |
-| **Multi-LLM** | Ollama, Google Gemini, OpenRouter, GitHub Models, Groq, Cerebras, Mistral AI, NVIDIA NIM, SambaNova Cloud, Nous Research, dan endpoint Custom (semua OpenAI-compatible, cukup free-tier API key) — ganti kapan saja dari WebUI |
+| **Multi-LLM** | Ollama, Google Gemini, OpenRouter, Groq, NVIDIA NIM, dan endpoint Custom (semua OpenAI-compatible, cukup free-tier API key) — ganti kapan saja dari WebUI |
 | **Vision `Ctrl+V`** | Paste screenshot langsung dari clipboard ke `InputBox`; gambar disimpan di disk dan dikirim ke model |
 | **`@` File Mention** | Ketik `@` → popover autocomplete file proyek; path dikirim ke prompt sebagai target yang sudah diketahui |
 | **Smart Approval Mode** | `Manual` (dialog untuk semua aksi berisiko), `Smart` (write/edit auto-approve, terminal/delete tetap ditanya), `Off` (langsung jalan, guardrail path tetap aktif) |
@@ -117,8 +117,7 @@ Buka **http://localhost:5173**, pilih folder workspace, lalu kirim tugas ke agen
 
 ```env
 # ── LLM ────────────────────────────────────────────────
-LLM_PROVIDER=ollama                        # ollama | gemini | openrouter | github | groq |
-                                           # cerebras | mistral | nvidia | sambanova | nous | custom
+LLM_PROVIDER=ollama                        # ollama | gemini | openrouter | groq | nvidia | custom
 LLM_BASE_URL=http://localhost:11434        # dinormalisasi otomatis (tanpa /v1 juga boleh)
 MODEL_NAME=qwen2.5-coder:7b                # model default provider aktif
 REQUEST_TIMEOUT_MS=60000                   # timeout request LLM
@@ -127,13 +126,8 @@ MAX_ITERATIONS=10                          # batas iterasi agent loop native
 # API key provider (opsional — bisa diisi dari WebUI, semua provider free tier)
 GEMINI_API_KEY=
 OPENROUTER_API_KEY=
-GITHUB_MODELS_API_KEY=                     # PAT GitHub, scope models:read
 GROQ_API_KEY=
-CEREBRAS_API_KEY=
-MISTRAL_API_KEY=
 NVIDIA_API_KEY=                            # key nvapi-... (build.nvidia.com)
-SAMBANOVA_API_KEY=
-NOUS_API_KEY=
 CUSTOM_API_KEY=                            # endpoint OpenAI-compatible sendiri
 LLM_API_KEY=                               # key generik untuk provider mana pun
 
@@ -163,10 +157,10 @@ DB_NAME=ambagent
 > atas nilai `.env`. Keduanya git-ignored.
 >
 > **Provider yang didukung** (semua OpenAI-compatible, cukup API key free tier): `ollama`, `gemini`,
-> `openrouter`, `github` (GitHub Models), `groq`, `cerebras`, `mistral`, `nvidia` (NVIDIA NIM),
-> `sambanova`, `nous`, dan `custom`. Tiap provider punya **Base URL default yang bisa diedit** dari
+> `openrouter`, `groq`, `nvidia` (NVIDIA NIM), dan `custom`. Tiap provider punya **Base URL default yang bisa diedit** dari
 > modal pengaturan model; override disimpan per provider di `llm-settings.json` (`baseUrls: { "<id>": "<url>" }`).
-> Kosongkan lalu Simpan untuk kembali ke default. Settings lama yang masih menunjuk `deepseek`/`openai`
+> Kosongkan lalu Simpan untuk kembali ke default. Settings lama yang masih menunjuk provider yang sudah
+> dihapus (`github`, `cerebras`, `mistral`, `sambanova`, `nous`, `deepseek`/`openai`)
 > otomatis jatuh ke `ollama` saat startup.
 
 ---

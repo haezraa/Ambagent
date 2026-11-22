@@ -2,7 +2,14 @@
  * Self-test: runAgentLoop must exit quietly (no error event, no error bubble)
  * when its AbortSignal fires, and must not persist an error message.
  */
-import { runAgentLoop } from '../src/agent/agentLoop.js';
+
+// Keep the real backend/data/llm-settings.json untouched: redirect persisted
+// settings to a throwaway file before llmConfig is imported.
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+const tmpSettings = fs.mkdtempSync(path.join(os.tmpdir(), 'ambagent-abort-'));
+process.env.LLM_SETTINGS_FILE = path.join(tmpSettings, 'llm-settings.json');
 
 const fails = [];
 const check = (label, ok, extra = '') => {
@@ -17,6 +24,7 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 process.env.GROQ_BASE_URL = `http://127.0.0.1:${server.address().port}/v1`;
 process.env.GROQ_API_KEY = 'test';
 
+const { runAgentLoop } = await import('../src/agent/agentLoop.js');
 const { saveSettings, getPublicSettings } = await import('../src/config/llmConfig.js');
 const before = getPublicSettings();
 saveSettings({ activeProvider: 'groq', activeModel: 'stub-model', apiKeys: { groq: 'test' } });

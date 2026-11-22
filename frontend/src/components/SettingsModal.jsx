@@ -592,6 +592,7 @@ export function StorageDisplayTab({ appSettings, onSaved, onHistoryCleared }) {
 export default function SettingsModal({
   onClose, workspacePath = null, sessionId = null,
   appSettings = null, onAppSettingsSaved, onHistoryCleared,
+  llmSettings = null,
   initialTab = 'providers',
 }) {
   const [tab, setTab] = useState(initialTab);
@@ -636,7 +637,7 @@ export default function SettingsModal({
         </div>
 
         <div style={S.body}>
-          {tab === 'providers' && <LlmProviderPanel />}
+          {tab === 'providers' && <LlmProviderPanel initialSettings={llmSettings} />}
           {tab === 'agent' && <AgentEngineTab appSettings={appSettings} onSaved={onAppSettingsSaved} />}
           {tab === 'rules' && <ProjectRulesTab workspacePath={workspacePath} sessionId={sessionId} />}
           {tab === 'storage' && (

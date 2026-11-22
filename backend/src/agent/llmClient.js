@@ -468,7 +468,7 @@ export async function testConnection({ provider, model, apiKey, baseUrl } = {}) 
 /**
  * Ask the provider which models the current API key can actually use.
  * GET <base>/models — Gemini's [OI] layer, OpenRouter, Ollama and every
- * OpenAI-compatible provider in llmConfig (Groq, Cerebras, NVIDIA, ...) expose
+ * OpenAI-compatible provider in llmConfig (Groq, NVIDIA, ...) expose
  * this sibling endpoint.
  *
  * @returns {Promise<{ ok: boolean, provider?: string, url?: string, models?: string[],

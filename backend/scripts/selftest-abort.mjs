@@ -4,8 +4,15 @@
  *
  * Uses a stub provider so no real network/API key is needed.
  */
+// Keep the real backend/data/llm-settings.json untouched: redirect persisted
+// settings to a throwaway file before llmConfig is imported.
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+const tmpSettings = fs.mkdtempSync(path.join(os.tmpdir(), 'ambagent-abort-'));
+process.env.LLM_SETTINGS_FILE = path.join(tmpSettings, 'llm-settings.json');
+
 import http from 'http';
-import { callLLM } from '../src/agent/llmClient.js';
 
 const fails = [];
 const check = (label, ok, extra = '') => {
@@ -28,6 +35,7 @@ const port = server.address().port;
 process.env.GROQ_BASE_URL = `http://127.0.0.1:${port}/v1`;
 process.env.GROQ_API_KEY = 'test';
 
+const { callLLM } = await import('../src/agent/llmClient.js');
 const { saveSettings } = await import('../src/config/llmConfig.js');
 saveSettings({ activeProvider: 'groq', activeModel: 'stub-model', apiKeys: { groq: 'test' } });
 
