@@ -100,17 +100,11 @@ export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode
         content: m.content ?? '',
         images: Array.isArray(m.images) ? m.images : [],
         status: m.isError ? 'error' : 'complete',
-        // Intermediate tool steps are folded into this bubble by the backend,
-        // each call already carrying its compacted result.
-        toolTrace: Array.isArray(m.toolCalls)
-          ? m.toolCalls.map((c) => ({
-              type: 'tool_call',
-              tool: c.name,
-              args: c.args,
-              result: c.result ?? null,
-              error: c.result?.error ?? null,
-            }))
-          : [],
+        // The backend replays this turn's recorded timeline (thought blocks with
+        // their frozen durations + tool steps with their results) in the very
+        // shape the live SSE stream feeds `toolTrace`, so a reload draws the
+        // same rail, dots, "Thought for Xs" and timestamp as the live stream.
+        toolTrace: Array.isArray(m.steps) ? m.steps : [],
         diffs: Array.isArray(m.diffs) ? m.diffs : [],
         createdAt: m.created_at ?? null,
       }));

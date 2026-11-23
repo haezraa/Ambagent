@@ -2,6 +2,7 @@ import { getPool } from './connection.js';
 import crypto from 'crypto';
 import { defaultProjectRoot } from '../config/projectRoot.js';
 import { compactToolResult } from '../utils/toolSummary.js';
+import { stepsFromMeta } from '../utils/turnTimeline.js';
 
 // ── Sessions ──────────────────────────────────────────────────────────────────
 
@@ -128,16 +129,17 @@ export async function deleteAllSessions() {
  *
  * @param {string} sessionId
  * @param {object} msgObject - Full OpenAI message: { role, content, tool_calls?, tool_call_id?, name? }
+ * @param {object|null} [meta] - Turn timeline payload (`turnTimeline.meta()`); null for raw rows.
  */
-export async function saveRawMessage(sessionId, msgObject) {
+export async function saveRawMessage(sessionId, msgObject, meta = null) {
   const db = getPool();
   const content = typeof msgObject.content === 'string'
     ? msgObject.content
     : msgObject.content != null ? JSON.stringify(msgObject.content) : null;
 
   const [result] = await db.execute(
-    'INSERT INTO messages (session_id, role, content, raw_message) VALUES (?, ?, ?, ?)',
-    [sessionId, msgObject.role, content, JSON.stringify(msgObject)]
+    'INSERT INTO messages (session_id, role, content, raw_message, meta) VALUES (?, ?, ?, ?, ?)',
+    [sessionId, msgObject.role, content, JSON.stringify(msgObject), meta ? JSON.stringify(meta) : null]
   );
   // The insert id lets the SSE layer hand the frontend a real DB id for a fresh
   // message, so Retry / Edit can truncate from it without reloading history.
@@ -202,18 +204,31 @@ export async function getHistory(sessionId) {
  * The agent loop persists every intermediate step (assistant `tool_calls` with
  * null/empty content, plus each `tool` result). Rendering those verbatim gives
  * empty "Ambagent" bubbles after a reload, so they are folded into the next
- * assistant answer as `toolCalls` metadata instead.
+ * assistant answer as `steps` metadata instead.
  *
- * @returns {Promise<Array<{id, role, content, images?, toolCalls?, isError?, created_at}>>}
+ * @returns {Promise<Array<{id, role, content, images?, steps?, diffs?, isError?, created_at}>>}
  */
 export async function getUiHistory(sessionId) {
   const db = getPool();
   const [rows] = await db.execute(
-    'SELECT id, role, content, raw_message, created_at FROM messages WHERE session_id = ? AND role != ? ORDER BY id ASC',
+    'SELECT id, role, content, raw_message, meta, created_at FROM messages WHERE session_id = ? AND role != ? ORDER BY id ASC',
     [sessionId, 'system']
   );
 
   return foldUiHistory(rows);
+}
+
+/**
+ * `messages.meta` comes back parsed from mysql2 on some versions and as a JSON
+ * string on others; a malformed value must never break the history load.
+ */
+function parseMeta(value) {
+  if (!value) return null;
+  try {
+    return typeof value === 'string' ? JSON.parse(value) : value;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -222,7 +237,7 @@ export async function getUiHistory(sessionId) {
  * Split out of the query so the shape a page reload gets can be checked without
  * a live database.
  *
- * @param {Array<{id, role, content, raw_message, created_at}>} rows
+ * @param {Array<{id, role, content, raw_message, meta, created_at}>} rows
  */
 export function foldUiHistory(rows) {
   const out = [];
@@ -270,18 +285,30 @@ export function foldUiHistory(rows) {
       // Intermediate step (no text) or an empty stray answer → not a bubble.
       if (!text) continue;
 
-      // Pair each call with its stored result; the id is the join key and is
-      // dropped again so the payload keeps its documented { name, args } shape.
-      const callsWithResults = pendingCalls.map(({ id, ...call }) => {
-        const result = id ? results.get(id) : null;
-        return result ? { ...call, result } : call;
-      });
+      // A turn recorded with its timeline (thought blocks + tool steps) replays
+      // verbatim — that is what keeps the reloaded timeline identical to the
+      // live stream, including the "Thought for Xs" rows. Rows written before
+      // `meta` existed (or turns with no timeline) fall back to the legacy fold:
+      // each call re-paired with its stored, compacted result.
+      const recorded = stepsFromMeta(parseMeta(row.meta));
+      const steps = recorded.length > 0
+        ? recorded
+        : pendingCalls.map(({ id, ...call }) => {
+            const result = id ? results.get(id) : null;
+            return {
+              type: 'tool_call',
+              tool: call.name,
+              args: call.args ?? {},
+              result: result ?? null,
+              ...(result?.error ? { error: result.error } : {}),
+            };
+          });
 
       out.push({
         id: row.id,
         role: 'assistant',
         content: text,
-        ...(callsWithResults.length > 0 ? { toolCalls: callsWithResults } : {}),
+        ...(steps.length > 0 ? { steps } : {}),
         ...(pendingDiffs.length > 0 ? { diffs: pendingDiffs } : {}),
         ...(raw.isError ? { isError: true } : {}),
         created_at: row.created_at,

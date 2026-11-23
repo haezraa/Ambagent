@@ -4,9 +4,11 @@
  *
  * Two producers feed this:
  *   - live SSE — separate `tool_call` and `tool_result` steps, each timestamped
- *     with `at` (epoch ms) as it arrives;
- *   - a reloaded history message — one call step that already carries its
- *     compacted `result` (see backend/src/db/queries.js) and no timestamps.
+ *     with `at` (epoch ms) as it arrives, and thoughts timed by the gap to the
+ *     next step;
+ *   - a reloaded history message — the turn's recorded timeline replayed by
+ *     `getUiHistory` (see backend/src/utils/turnTimeline.js): thoughts already
+ *     carry `durationMs`, tool calls already carry their compacted `result`.
  */
 
 const KIND = {
@@ -81,7 +83,15 @@ export function buildTimeline(trace, diffs, now = null) {
 
   for (const step of Array.isArray(trace) ? trace : []) {
     if (step?.type === 'thinking') {
-      nodes.push({ kind: 'thought', text: String(step.content ?? ''), at: step.at ?? null });
+      nodes.push({
+        kind: 'thought',
+        text: String(step.content ?? ''),
+        at: step.at ?? null,
+        // A reloaded step carries the duration measured while streaming (see
+        // backend/src/utils/turnTimeline.js); the live stream has none and falls
+        // back to the `at` deltas below.
+        ...(Number.isFinite(step.durationMs) ? { durationMs: step.durationMs } : {}),
+      });
       continue;
     }
     if (step?.type === 'tool_call') {
@@ -115,6 +125,12 @@ export function buildTimeline(trace, diffs, now = null) {
 
   for (const [i, node] of nodes.entries()) {
     if (node.kind === 'thought') {
+      if (node.durationMs > 0) {
+        // Replayed from the DB: the duration was frozen when the turn ended, so
+        // the row reads the same after a reload as it did live.
+        node.seconds = Math.max(1, Math.round(node.durationMs / 1000));
+        continue;
+      }
       const end = nodes[i + 1]?.at ?? now;
       if (node.at && end && end > node.at) node.seconds = Math.max(1, Math.round((end - node.at) / 1000));
       continue;

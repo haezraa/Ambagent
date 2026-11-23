@@ -39,6 +39,27 @@ function check(label, ok, extra = '') {
   check('live: finished steps are done', nodes.slice(1).every((n) => n.status === 'done'));
 }
 
+{
+  // Replayed from MySQL: the timeline of a reloaded turn. Thought blocks arrive
+  // with their duration already frozen, and each tool call already carries its
+  // compacted result — the same node list the live stream produced.
+  const trace = [
+    { type: 'thinking', content: 'lihat dulu isi folder', durationMs: 2000 },
+    { type: 'tool_call', tool: 'list_directory', args: { path: 'src' }, result: { path: 'src', count: 4 } },
+    { type: 'thinking', content: 'sekarang menulis', durationMs: 13_400 },
+  ];
+
+  const nodes = buildTimeline(trace, [], 99_999);
+  check('replay: one node per recorded step', nodes.length === 3, `${nodes.length} nodes`);
+  check('replay: thought uses the frozen durationMs, not `now`', nodes[0].kind === 'thought' && nodes[0].seconds === 2, `seconds=${nodes[0].seconds}`);
+  check('replay: last thought not stretched to the render clock', nodes[2].seconds === 13, `seconds=${nodes[2].seconds}`);
+  check('replay: tool call renders done with its result', nodes[1].kind === 'list' && nodes[1].status === 'done' && nodes[1].view.count === 4);
+
+  // A zero-duration thought must stay bare "Thought" — exactly what live shows.
+  const bare = buildTimeline([{ type: 'thinking', content: 'x', durationMs: 0 }], [], Date.now());
+  check('replay: zero duration → no "for Xs"', bare[0].seconds === undefined);
+}
+
 // ── Reload shape: one call step carrying its compacted result ────────────────
 {
   const trace = [

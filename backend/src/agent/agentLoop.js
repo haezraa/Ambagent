@@ -151,8 +151,11 @@ function hardInterceptToolCalls(content) {
  * @param {Array}    [options.images]     - Image metadata [{ url, filename, mimeType }] for the user turn.
  * @param {AbortSignal} [options.signal]  - Aborted when the client disconnects (Stop button).
  * @param {'manual'|'smart'|'off'} [options.approvalMode] - Whether risky tools wait for a dialog.
+ * @param {object}   [options.timeline]   - Turn timeline recorder (utils/turnTimeline.js); its
+ *                                          payload rides on the answer row so a reload rebuilds the
+ *                                          same thought blocks, tool steps and timestamp.
  */
-export async function runAgentLoop({ message, images = [], projectRoot, emit, waitForApproval, history = [], sessionId = null, provider, model, signal, approvalMode = 'manual', maxToolSteps, globalSystemPrompt = '' }) {
+export async function runAgentLoop({ message, images = [], projectRoot, emit, waitForApproval, history = [], sessionId = null, provider, model, signal, approvalMode = 'manual', maxToolSteps, globalSystemPrompt = '', timeline = null }) {
   const mode = resolveApprovalMode(approvalMode);
   // Batas langkah tool dari Pengaturan aplikasi (5–100); fallback env/legacy.
   const maxIterations = Number.isInteger(maxToolSteps) && maxToolSteps > 0 ? maxToolSteps : MAX_ITERATIONS;
@@ -176,9 +179,12 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
   ];
 
   // Fire-and-forget DB persist — errors are logged but never crash the loop.
-  const persist = (msgObject) => {
+  // `meta` is the turn timeline; it is only worth storing on a bubble the user
+  // will see again after a reload (the answer row), never on an intermediate
+  // `tool_calls` row — the row that follows it carries the complete timeline.
+  const persist = (msgObject, meta = null) => {
     if (!sessionId) return;
-    saveRawMessage(sessionId, msgObject)
+    saveRawMessage(sessionId, msgObject, meta)
       .then((messageId) => {
         // Only roles that own a bubble: a tool row rides on the streaming
         // answer's bubble and would clobber its id.
@@ -187,6 +193,8 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
       })
       .catch((err) => console.warn('[AgentLoop] DB persist failed:', err.message));
   };
+
+  const turnMeta = () => (timeline ? timeline.meta() : null);
 
   // Tools whose effect must be undoable from the diff card.
   const SNAPSHOT_TOOLS = new Set(['write_file', 'edit_file', 'delete_file']);
@@ -249,7 +257,7 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
       }
       const errorText = `LLM call failed: ${err.message}`;
       // Persist as a UI-only error bubble (filtered out of getHistory).
-      persist({ role: 'assistant', content: errorText, isError: true });
+      persist({ role: 'assistant', content: errorText, isError: true }, turnMeta());
       emit('error', { message: errorText });
       return;
     }
@@ -364,8 +372,9 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
 
     if (finalContent && finalContent.trim().length > 0) {
       console.log('[AgentLoop] Final answer received. Streaming tokens…');
-      // Persist the final assistant text message
-      persist({ role: 'assistant', content: finalContent });
+      // Persist the final assistant text message together with this turn's
+      // timeline, so a page reload rebuilds the identical vertical timeline.
+      persist({ role: 'assistant', content: finalContent }, turnMeta());
       await streamTokens(finalContent, emit);
       emit('done', { fullContent: finalContent });
       return;
@@ -373,14 +382,14 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
 
     console.warn('[AgentLoop] LLM returned empty message.');
     const emptyText = '*(Jawaban kosong dari model. Coba ulangi pertanyaan dengan lebih spesifik.)*';
-    persist({ role: 'assistant', content: emptyText });
+    persist({ role: 'assistant', content: emptyText }, turnMeta());
     emit('done', { fullContent: emptyText });
     return;
   }
 
   console.warn(`[AgentLoop] Reached maxIterations (${maxIterations}).`);
   const limitText = `⚠️ Batas langkah tool tercapai (${maxIterations}x). Agent berhenti tanpa jawaban akhir — coba pecah permintaan menjadi langkah yang lebih kecil.`;
-  persist({ role: 'assistant', content: limitText });
+  persist({ role: 'assistant', content: limitText }, turnMeta());
   emit('iteration_limit', {
     summary   : `Agent menggunakan semua ${maxIterations} langkah tool tanpa jawaban akhir.`,
     iterations: maxIterations,

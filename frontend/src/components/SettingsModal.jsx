@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { LlmProviderPanel } from './ModelModal.jsx';
+import CustomSelect from './CustomSelect.jsx';
 
 // ── Icons (SVG inline, same style as the rest of the app) ────────────────────
 export const IconGear = ({ size = 15 }) => (
@@ -71,11 +72,6 @@ const S = {
   label: { fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)', margin: '12px 0 6px' },
   hint: { fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '6px', lineHeight: 1.5 },
   row: { display: 'flex', gap: '8px', alignItems: 'center' },
-  select: {
-    flex: 1, minWidth: 0, background: 'rgba(0,0,0,0.35)', border: '1px solid var(--border)',
-    borderRadius: '8px', padding: '9px 12px', color: 'var(--text-primary)',
-    fontFamily: 'inherit', fontSize: '12.5px', outline: 'none', cursor: 'pointer',
-  },
   input: {
     flex: 1, minWidth: 0, background: 'rgba(0,0,0,0.35)', border: '1px solid var(--border)',
     borderRadius: '8px', padding: '9px 12px', color: 'var(--text-primary)',
@@ -154,9 +150,13 @@ const APPROVAL_OPTIONS = [
 ];
 const RETENTION_OPTIONS = [3, 7, 14, 30];
 const FONT_OPTIONS = [
-  { value: 'compact', label: 'Compact' },
+  { value: 'compact', label: 'Compact', description: 'Lebih banyak kode per layar' },
   { value: 'normal',  label: 'Normal' },
-  { value: 'large',   label: 'Large' },
+  { value: 'large',   label: 'Large',   description: 'Teks kode lebih mudah dibaca' },
+];
+const CLEANUP_OPTIONS = [
+  { value: 'expired', label: 'Hanya yang kedaluwarsa', description: 'Sesuai umur auto-cleanup' },
+  { value: 'all',     label: 'Semua snapshot',        description: 'Termasuk backup terbaru' },
 ];
 
 const RULES_TEMPLATE = `# AMBAGENT.md — Aturan Project
@@ -250,15 +250,21 @@ export function AgentEngineTab({ appSettings, onSaved }) {
   return (
     <div>
       <div style={{ ...S.label, marginTop: 0 }}>Engine Mode</div>
-      <select style={S.select} value={engineMode} onChange={(e) => setEngineMode(e.target.value)} aria-label="Engine Mode">
-        {ENGINE_OPTIONS.map((o) => <option key={o.value} value={o.value} style={{ background: 'var(--bg-card)' }}>{o.label}</option>)}
-      </select>
+      <CustomSelect
+        options={ENGINE_OPTIONS}
+        value={engineMode}
+        onChange={setEngineMode}
+        ariaLabel="Engine Mode"
+      />
       <div style={S.hint}>Auto memakai OpenCode dan fallback ke native bila gagal. OpenCode Only tidak pernah fallback diam-diam.</div>
 
       <div style={S.label}>Default Approval Mode</div>
-      <select style={S.select} value={approval} onChange={(e) => setApproval(e.target.value)} aria-label="Default Approval Mode">
-        {APPROVAL_OPTIONS.map((o) => <option key={o.value} value={o.value} style={{ background: 'var(--bg-card)' }}>{o.label}</option>)}
-      </select>
+      <CustomSelect
+        options={APPROVAL_OPTIONS}
+        value={approval}
+        onChange={setApproval}
+        ariaLabel="Default Approval Mode"
+      />
       <div style={S.hint}>Dipakai otomatis saat menekan + New Chat (sesi yang sudah terbuka tidak berubah).</div>
 
       <div style={S.label}>Batas Langkah Tool (maxToolSteps): {steps}</div>
@@ -510,20 +516,26 @@ export function StorageDisplayTab({ appSettings, onSaved, onHistoryCleared }) {
       {statsError && <div style={{ ...S.notice, ...S.err }}>Gagal memuat statistik: {statsError}</div>}
 
       <div style={S.label}>Umur auto-cleanup</div>
-      <select
-        style={S.select}
+      <CustomSelect
+        options={RETENTION_OPTIONS.map((d) => ({
+          value: d,
+          label: `${d} hari`,
+          description: d <= 3 ? 'Bersih-bersih agresif, ruang cepat kembali' : d >= 30 ? 'Simpan lama, disk lebih penuh' : undefined,
+        }))}
         value={retention}
-        onChange={(e) => patchSettings({ snapshotRetentionDays: Number(e.target.value) }, 'Retensi snapshot diperbarui.')}
-        aria-label="Umur auto-cleanup snapshot"
-      >
-        {RETENTION_OPTIONS.map((d) => <option key={d} value={d} style={{ background: 'var(--bg-card)' }}>{d} hari</option>)}
-      </select>
+        onChange={(v) => patchSettings({ snapshotRetentionDays: Number(v) }, 'Retensi snapshot diperbarui.')}
+        ariaLabel="Umur auto-cleanup snapshot"
+      />
 
       <div style={{ ...S.row, marginTop: '12px' }}>
-        <select style={{ ...S.select, flex: '0 0 220px' }} value={cleanupMode} onChange={(e) => { setCleanupMode(e.target.value); setCleanupArmed(false); }} aria-label="Mode pembersihan">
-          <option value="expired" style={{ background: 'var(--bg-card)' }}>Hanya yang kedaluwarsa</option>
-          <option value="all" style={{ background: 'var(--bg-card)' }}>Semua snapshot</option>
-        </select>
+        <div style={{ flex: '0 0 220px', display: 'flex', minWidth: 0 }}>
+          <CustomSelect
+            options={CLEANUP_OPTIONS}
+            value={cleanupMode}
+            onChange={(v) => { setCleanupMode(v); setCleanupArmed(false); }}
+            ariaLabel="Mode pembersihan"
+          />
+        </div>
         <button
           style={{ ...S.btnBase, ...(cleanupMode === 'all' && cleanupArmed ? S.btnDanger : S.btnGhost), ...(cleaning ? S.btnDisabled : {}) }}
           onClick={runCleanup}
@@ -552,14 +564,14 @@ export function StorageDisplayTab({ appSettings, onSaved, onHistoryCleared }) {
           <div style={S.toggleLabel}>Ukuran font kode</div>
           <div style={{ ...S.hint, marginTop: '2px' }}>Berlaku untuk blok kode, diff, dan file viewer.</div>
         </div>
-        <select
-          style={{ ...S.select, flex: '0 0 130px' }}
-          value={ui.codeFontSize}
-          onChange={(e) => patchSettings({ uiPrefs: { codeFontSize: e.target.value } })}
-          aria-label="Ukuran font kode"
-        >
-          {FONT_OPTIONS.map((o) => <option key={o.value} value={o.value} style={{ background: 'var(--bg-card)' }}>{o.label}</option>)}
-        </select>
+        <div style={{ flex: '0 0 130px', display: 'flex', minWidth: 0 }}>
+          <CustomSelect
+            options={FONT_OPTIONS}
+            value={ui.codeFontSize}
+            onChange={(v) => patchSettings({ uiPrefs: { codeFontSize: v } })}
+            ariaLabel="Ukuran font kode"
+          />
+        </div>
       </div>
 
       <div style={S.sectionTitle}>Pintasan Keyboard</div>

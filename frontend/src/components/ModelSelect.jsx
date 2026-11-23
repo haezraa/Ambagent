@@ -1,4 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  SELECT_STYLES, SelectTrigger, SelectSearchField, SelectOptionRow, usePanelPlacement,
+} from './CustomSelect.jsx';
 
 /**
  * Searchable model combobox (Dark Monochrome).
@@ -6,6 +9,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
  * A dependency-free replacement for a native `<select>` when the list holds
  * hundreds of ids (OpenRouter & friends): filter-as-you-type, arrow-key
  * navigation, and a permanent "Custom model ID…" escape hatch.
+ *
+ * Built on the `CustomSelect` style tokens + primitives, so it matches every
+ * other dropdown in the app exactly (height, padding, colours, animation).
  *
  * SSR-safe: no browser API is touched during render, so `renderToStaticMarkup`
  * works. `initialOpen` / `initialQuery` are test seams (same idea as
@@ -16,28 +22,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 export const CUSTOM_MODEL_OPTION = '__custom__';
 
 const SEARCH_PLACEHOLDER = 'Cari model (mis. gpt, claude, llama, :free)...';
-
-// ── Icons ─────────────────────────────────────────────────────────────────────
-const IconChevron = ({ open }) => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"
-    strokeLinecap="round" strokeLinejoin="round"
-    style={{ transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s ease' }}>
-    <polyline points="6 9 12 15 18 9" />
-  </svg>
-);
-const IconSearch = ({ size = 13 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-    strokeLinecap="round" strokeLinejoin="round">
-    <circle cx="11" cy="11" r="7" />
-    <line x1="16.5" y1="16.5" x2="21" y2="21" />
-  </svg>
-);
-const IconCheck = ({ size = 12 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"
-    strokeLinecap="round" strokeLinejoin="round">
-    <polyline points="20 6 9 17 4 12" />
-  </svg>
-);
 
 // ── Pure helpers (exported: the selftest asserts the filtering rules) ─────────
 
@@ -92,62 +76,6 @@ export function buildModelOptions(models, query) {
   return { filtered, items };
 }
 
-// ── Styles ────────────────────────────────────────────────────────────────────
-const S = {
-  root: { position: 'relative', flex: 1, minWidth: 0, display: 'flex' },
-  trigger: {
-    display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: 0,
-    background: '#141416', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '8px',
-    padding: '9px 12px', color: 'var(--text-primary)', fontFamily: 'inherit',
-    fontSize: '12.5px', lineHeight: '16px', textAlign: 'left', cursor: 'pointer',
-  },
-  triggerOpen: { border: '1px solid rgba(255,255,255,0.28)' },
-  triggerDisabled: { opacity: 0.45, cursor: 'not-allowed' },
-  triggerText: {
-    flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-  },
-  chevron: { display: 'flex', color: 'var(--text-muted)', flexShrink: 0 },
-  panel: {
-    position: 'absolute', top: 'calc(100% + 6px)', left: 0, right: 0, zIndex: 1400,
-    background: '#18181b', border: '1px solid rgba(255,255,255,0.14)', borderRadius: '10px',
-    boxShadow: '0 18px 44px rgba(0,0,0,0.55)', display: 'flex', flexDirection: 'column',
-    maxHeight: '280px', overflow: 'hidden',
-  },
-  searchWrap: {
-    position: 'sticky', top: 0, zIndex: 1, display: 'flex', alignItems: 'center', gap: '7px',
-    padding: '9px 10px', background: '#18181b', borderBottom: '1px solid rgba(255,255,255,0.08)',
-  },
-  searchIcon: { display: 'flex', color: 'var(--text-dim)', flexShrink: 0 },
-  searchInput: {
-    flex: 1, minWidth: 0, background: 'transparent', border: 'none', outline: 'none',
-    color: 'var(--text-primary)', fontFamily: 'inherit', fontSize: '12.5px',
-  },
-  clearBtn: {
-    background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer',
-    padding: '0 2px', fontSize: '14px', lineHeight: 1, flexShrink: 0,
-  },
-  countLine: {
-    padding: '5px 10px', fontSize: '10.5px', color: 'var(--text-muted)',
-    borderBottom: '1px solid rgba(255,255,255,0.06)', background: '#18181b',
-  },
-  list: { flex: 1, minHeight: 0, overflowY: 'auto', padding: '4px' },
-  item: {
-    display: 'flex', alignItems: 'center', gap: '8px', width: '100%',
-    background: 'transparent', border: 'none', borderRadius: '6px', padding: '6px 8px',
-    color: 'var(--text-primary)', fontFamily: 'var(--font-mono)', fontSize: '12px',
-    textAlign: 'left', cursor: 'pointer',
-  },
-  itemSelected: { background: 'rgba(255,255,255,0.1)' },
-  itemActive: { background: 'rgba(255,255,255,0.08)' },
-  itemLabel: { flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-  itemHint: {
-    fontSize: '9.5px', letterSpacing: '0.06em', textTransform: 'uppercase',
-    color: 'var(--text-muted)', flexShrink: 0,
-  },
-  check: { display: 'flex', color: 'var(--text-primary)', flexShrink: 0 },
-  empty: { padding: '14px 10px', fontSize: '12px', color: 'var(--text-muted)', textAlign: 'center' },
-};
-
 export default function ModelSelect({
   models = [],
   value = '',
@@ -178,6 +106,7 @@ export default function ModelSelect({
   const rootRef = useRef(null);
   const inputRef = useRef(null);
   const listRef = useRef(null);
+  const up = usePanelPlacement(open, rootRef);
 
   const { filtered, items } = useMemo(() => buildModelOptions(norm, query), [norm, query]);
   const activeIdx = items.length ? Math.min(highlight, items.length - 1) : -1;
@@ -210,13 +139,13 @@ export default function ModelSelect({
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
   }, [open, activeIdx]);
 
+  const close = () => { setOpen(false); setQuery(''); setHighlight(0); };
+
   const choose = (item) => {
     if (!item) return;
     if (item.kind === 'custom') onSelectCustomMode?.();
     else onChange?.(item.id);
-    setOpen(false);
-    setQuery('');
-    setHighlight(0);
+    close();
   };
 
   const move = (delta) => {
@@ -247,11 +176,10 @@ export default function ModelSelect({
       if (!open) return;
       e.preventDefault();
       e.stopPropagation();
-      setOpen(false);
-      setQuery('');
+      close();
       return;
     }
-    if (e.key === 'Tab' && open) setOpen(false);
+    if (e.key === 'Tab' && open) close();
   };
 
   const isSelected = (item) => {
@@ -261,80 +189,51 @@ export default function ModelSelect({
   };
 
   return (
-    <div style={S.root} ref={rootRef} data-model-select="true">
-      <button
-        type="button"
-        style={{ ...S.trigger, ...(open ? S.triggerOpen : {}), ...(disabled ? S.triggerDisabled : {}) }}
+    <div style={SELECT_STYLES.root} ref={rootRef} data-model-select="true">
+      <SelectTrigger
+        open={open}
+        disabled={disabled}
+        text={displayText}
+        placeholder={!active && !value && !isCustomMode}
+        ariaLabel={`Pilih model — ${displayText}`}
+        title={value || displayText}
         onClick={() => { if (!disabled) setOpen((o) => !o); }}
         onKeyDown={onKeyDown}
-        disabled={disabled}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label={`Pilih model — ${displayText}`}
-        title={value || displayText}
-      >
-        <span style={S.triggerText}>{displayText}</span>
-        <span style={S.chevron}><IconChevron open={open} /></span>
-      </button>
+      />
 
       {open && (
-        <div style={S.panel} role="presentation" data-model-select-panel="true">
-          <div style={S.searchWrap}>
-            <span style={S.searchIcon} aria-hidden="true"><IconSearch /></span>
-            <input
-              ref={inputRef}
-              style={S.searchInput}
-              value={query}
-              placeholder={SEARCH_PLACEHOLDER}
-              spellCheck={false}
-              autoComplete="off"
-              aria-label="Cari model"
-              onChange={(e) => { setQuery(e.target.value); setHighlight(0); }}
-              onKeyDown={onKeyDown}
-            />
-            {query && (
-              <button
-                type="button"
-                style={S.clearBtn}
-                aria-label="Hapus pencarian"
-                onClick={() => { setQuery(''); setHighlight(0); inputRef.current?.focus(); }}
-              >
-                &times;
-              </button>
-            )}
-          </div>
+        <div style={{ ...SELECT_STYLES.panel, ...(up ? SELECT_STYLES.panelUp : {}) }} role="presentation" data-model-select-panel="true" data-panel-up={up ? 'true' : 'false'}>
+          <SelectSearchField
+            query={query}
+            placeholder={SEARCH_PLACEHOLDER}
+            ariaLabel="Cari model"
+            onChange={(v) => { setQuery(v); setHighlight(0); }}
+            onKeyDown={onKeyDown}
+            inputRef={inputRef}
+            onClear={() => { setQuery(''); setHighlight(0); inputRef.current?.focus(); }}
+          />
 
           {query.trim() && (
-            <div style={S.countLine}>{filtered.length} dari {norm.length} model</div>
+            <div style={SELECT_STYLES.countLine}>{filtered.length} dari {norm.length} model</div>
           )}
 
-          <div style={S.list} role="listbox" ref={listRef} aria-label="Daftar model">
-            {items.length === 0 && <div style={S.empty}>Tidak ada model cocok</div>}
-            {items.map((item, i) => {
-              const selected = isSelected(item);
-              return (
-                <button
-                  key={`${item.kind}:${item.id}`}
-                  type="button"
-                  data-idx={i}
-                  role="option"
-                  aria-selected={selected}
-                  style={{
-                    ...S.item,
-                    ...(selected ? S.itemSelected : {}),
-                    ...(i === activeIdx ? S.itemActive : {}),
-                  }}
-                  onMouseEnter={() => setHighlight(i)}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => choose(item)}
-                  title={item.label}
-                >
-                  <span style={S.itemLabel}>{item.label}</span>
-                  {item.kind !== 'model' && <span style={S.itemHint}>manual</span>}
-                  {selected && <span style={S.check} aria-hidden="true"><IconCheck /></span>}
-                </button>
-              );
-            })}
+          <div style={SELECT_STYLES.list} role="listbox" ref={listRef} aria-label="Daftar model">
+            {items.length === 0 && <div style={SELECT_STYLES.empty}>Tidak ada model cocok</div>}
+            {items.map((item, i) => (
+              <SelectOptionRow
+                key={`${item.kind}:${item.id}`}
+                index={i}
+                label={item.label}
+                hint={item.kind === 'model' ? '' : 'manual'}
+                mono={item.kind !== 'custom'}
+                title={item.id}
+                selected={isSelected(item)}
+                active={i === activeIdx}
+                onClick={() => choose(item)}
+                onMouseEnter={() => setHighlight(i)}
+                onMouseDown={(e) => e.preventDefault()}
+              />
+            ))}
           </div>
         </div>
       )}

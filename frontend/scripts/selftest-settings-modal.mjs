@@ -74,11 +74,19 @@ import InputBox from '../src/components/InputBox.jsx';
 import Sidebar from '../src/components/Sidebar.jsx';
 import AgentTimeline from '../src/components/AgentTimeline.jsx';
 import ModelSelect, { CUSTOM_MODEL_OPTION, buildModelOptions, filterModels, modelsSignature, normalizeModels } from '../src/components/ModelSelect.jsx';
+import CustomSelect, { normalizeOptions, filterOptions, shouldShowSearch, nextHighlight, SELECT_STYLES, SELECT_SEARCH_THRESHOLD } from '../src/components/CustomSelect.jsx';
 
 const appSettings = ${JSON.stringify(appSettings)};
 const steps = ${JSON.stringify(steps)};
 const llmFixture = ${JSON.stringify(llmFixture)};
 const modelCatalog = ${JSON.stringify(modelCatalog)};
+const retentionOpts = [
+  { value: 3, label: '3 hari', description: 'Bersih-bersih agresif, ruang cepat kembali' },
+  { value: 7, label: '7 hari' },
+  { value: 14, label: '14 hari' },
+  { value: 30, label: '30 hari', description: 'Simpan lama, disk lebih penuh' },
+];
+const longOpts = Array.from({ length: 12 }, (_, i) => ({ value: 'opt-' + i, label: 'Opsi ' + i + (i % 4 === 0 ? ' laporan' : '') }));
 const noop = () => {};
 
 export const tabs = {};
@@ -109,6 +117,38 @@ export const modelSelectDisabled = renderToStaticMarkup(
 );
 export const modelHelpers = { CUSTOM_MODEL_OPTION, buildModelOptions, filterModels, modelsSignature, normalizeModels };
 export const modelCatalogList = modelCatalog;
+export const customSelectClosed = renderToStaticMarkup(
+  <CustomSelect options={retentionOpts} value={7} onChange={noop} ariaLabel="Umur auto-cleanup snapshot" />
+);
+export const customSelectOpen = renderToStaticMarkup(
+  <CustomSelect options={retentionOpts} value={7} onChange={noop} ariaLabel="Umur auto-cleanup snapshot" initialOpen />
+);
+export const customSelectSearchable = renderToStaticMarkup(
+  <CustomSelect options={longOpts} value="opt-3" onChange={noop} searchable initialOpen initialQuery="laporan" ariaLabel="Daftar opsi" />
+);
+export const customSelectSearchableClear = renderToStaticMarkup(
+  <CustomSelect options={longOpts} value="opt-3" onChange={noop} searchable initialOpen initialQuery="laporan" ariaLabel="Daftar opsi" searchPlaceholder="Cari opsi cepat..." />
+);
+export const customSelectAutoShort = renderToStaticMarkup(
+  <CustomSelect options={retentionOpts} value={3} onChange={noop} initialOpen />
+);
+export const customSelectAutoLong = renderToStaticMarkup(
+  <CustomSelect options={longOpts} value="opt-1" onChange={noop} initialOpen />
+);
+export const customSelectNoMatch = renderToStaticMarkup(
+  <CustomSelect options={longOpts} value="opt-1" onChange={noop} searchable initialOpen initialQuery="zzz" />
+);
+export const customSelectDisabled = renderToStaticMarkup(
+  <CustomSelect options={retentionOpts} value={7} onChange={noop} disabled />
+);
+export const customSelectEmpty = renderToStaticMarkup(
+  <CustomSelect options={[]} value="" onChange={noop} placeholder="Belum ada opsi" />
+);
+export const customSelectStrings = renderToStaticMarkup(
+  <CustomSelect options={['alpha', 'beta']} value="beta" onChange={noop} initialOpen />
+);
+export const customSelectHelpers = { normalizeOptions, filterOptions, shouldShowSearch, nextHighlight, SELECT_STYLES, SELECT_SEARCH_THRESHOLD };
+export const longOptsList = longOpts;
 export const icons = {};
 for (const id of ['ollama', 'gemini', 'openrouter', 'groq', 'nvidia', 'custom', 'unknown-id']) {
   icons[id] = renderToStaticMarkup(<ProviderIcon providerId={id} size={20} />);
@@ -159,7 +199,9 @@ try {
   });
 
   const { tabs, modelModal, providerPanel, icons, browserIcons, stages, logoExts, logoSrcSamples, inputBox, sidebar, timelineExpanded, timelineCollapsed,
-    modelSelectClosed, modelSelectFiltered, modelSelectNoMatch, modelSelectCustom, modelSelectObjects, modelSelectDisabled, modelHelpers, modelCatalogList } =
+    modelSelectClosed, modelSelectFiltered, modelSelectNoMatch, modelSelectCustom, modelSelectObjects, modelSelectDisabled, modelHelpers, modelCatalogList,
+    customSelectClosed, customSelectOpen, customSelectSearchable, customSelectSearchableClear, customSelectAutoShort, customSelectAutoLong,
+    customSelectNoMatch, customSelectDisabled, customSelectEmpty, customSelectStrings, customSelectHelpers, longOptsList } =
     await import(pathToFileURL(outfile).href);
 
   // ── Modal shell + 4 tab navigation ─────────────────────────────────────────
@@ -175,8 +217,10 @@ try {
 
   // ── Tab 2: Agent & Engine ──────────────────────────────────────────────────
   const a = tabs.agent;
-  check('agent: engine options', a.includes('Auto — OpenCode + Native Fallback') && a.includes('OpenCode Only') && a.includes('Native Engine Only'));
-  check('agent: approval options', a.includes('>Smart') && a.includes('>Manual') && a.includes('>Off'));
+  check('agent: engine + approval use CustomSelect (no native <select>)', !a.includes('<select')
+    && (a.match(/data-custom-select="true"/g) || []).length === 2, String((a.match(/data-custom-select="true"/g) || []).length));
+  check('agent: engine trigger shows the active option', a.includes('Auto — OpenCode + Native Fallback'));
+  check('agent: approval trigger shows the active option', a.includes('Smart — hanya aksi berisiko yang butuh persetujuan'));
   check('agent: maxToolSteps slider 5–100', a.includes('type="range"') && a.includes('min="5"') && a.includes('max="100"'));
   check('agent: global prompt + counter', a.includes('Global System Prompt') && a.includes('0 / 4000') && /[mM]ax[lL]ength="4000"/.test(a));
   check('agent: save button', a.includes('Simpan Pengaturan'));
@@ -188,11 +232,13 @@ try {
   // ── Tab 4: Storage & Tampilan ──────────────────────────────────────────────
   const s = tabs.storage;
   check('storage: snapshot stats block', s.includes('Snapshot Backup') && s.includes('file snapshot') && s.includes('total ukuran'));
-  check('storage: retention options', ['3 hari', '7 hari', '14 hari', '30 hari'].every((x) => s.includes(x)));
-  check('storage: cleanup button + modes', s.includes('Bersihkan Snapshot Sekarang') && s.includes('Hanya yang kedaluwarsa') && s.includes('Semua snapshot'));
+  check('storage: three CustomSelect dropdowns, no native <select>', !s.includes('<select')
+    && (s.match(/data-custom-select="true"/g) || []).length === 3, String((s.match(/data-custom-select="true"/g) || []).length));
+  check('storage: retention trigger shows the active value', s.includes('7 hari'));
+  check('storage: cleanup button + active cleanup mode', s.includes('Bersihkan Snapshot Sekarang') && s.includes('Hanya yang kedaluwarsa'));
   check('storage: thought/bash toggles', s.includes('Expand blok Thought') && s.includes('Expand output Bash') && s.includes('role="switch"'));
   check('storage: bash toggle on by default', s.includes('aria-checked="true"'));
-  check('storage: font size options', ['Compact', 'Normal', 'Large'].every((x) => s.includes(x)));
+  check('storage: font size trigger shows the active value', s.includes('Normal') && s.includes('Ukuran font kode'));
   check('storage: shortcuts', ['Ctrl+K', 'Ctrl+Enter', 'Esc'].every((x) => s.includes(x)) && s.includes('Sebut file workspace'));
   check('storage: wipe history two-step button', s.includes('Hapus Semua Riwayat Chat'));
 
@@ -340,6 +386,112 @@ try {
   check('keyboard: Esc stops before the parent modal', /e\.stopPropagation\(\)/.test(modelSelectSrc));
   check('interaction: mousedown outside closes the panel', /document\.addEventListener\('mousedown'/.test(modelSelectSrc));
   check('interaction: search autofocus on open', /if \(open\) inputRef\.current\?\.focus\(\)/.test(modelSelectSrc));
+
+  // ── CustomSelect: the one dropdown primitive for the whole app ─────────────
+  const C = customSelectHelpers;
+
+  // Closed trigger.
+  const cc = customSelectClosed;
+  check('custom-select closed: no native <select>, button trigger', !cc.includes('<select')
+    && cc.includes('data-custom-select="true"') && cc.includes('aria-haspopup="listbox"') && cc.includes('aria-expanded="false"'));
+  check('custom-select closed: dark trigger, same tokens as ModelSelect',
+    cc.includes('background:#141416') && cc.includes('border:1px solid rgba(255,255,255,0.12)')
+      && cc.includes('border-radius:8px') && cc.includes('text-overflow:ellipsis'));
+  check('custom-select closed: chevron on the right', cc.includes('<polyline points="6 9 12 15 18 9"'));
+  check('custom-select closed: shows the active label only', plain(cc).includes('>7 hari<')
+    && !plain(cc).includes('3 hari') && !cc.includes('data-custom-select-panel="true"'));
+  check('custom-select closed: aria label from the prop', cc.includes('aria-label="Umur auto-cleanup snapshot"'));
+
+  // Open panel: every option, descriptions, check mark on the active one.
+  const co = plain(customSelectOpen);
+  check('custom-select open: floating panel styling', co.includes('z-index:1400') && co.includes('background:#18181b')
+    && co.includes('border:1px solid rgba(255,255,255,0.14)') && co.includes('max-height:280px')
+    && co.includes('box-shadow:0 18px 44px rgba(0,0,0,0.55)'));
+  check('custom-select open: trigger border lights up', customSelectOpen.includes('border:1px solid rgba(255,255,255,0.28)')
+    && customSelectOpen.includes('aria-expanded="true"'));
+  check('custom-select open: 4 rows, no search under the threshold', (customSelectOpen.match(/role="option"/g) || []).length === 4
+    && !customSelectOpen.includes('Cari opsi'), String((customSelectOpen.match(/role="option"/g) || []).length));
+  check('custom-select open: all labels rendered', ['3 hari', '7 hari', '14 hari', '30 hari'].every((x) => co.includes(`>${x}<`)));
+  check('custom-select open: description sub-text rendered', co.includes('Bersih-bersih agresif, ruang cepat kembali')
+    && co.includes('Simpan lama, disk lebih penuh'));
+  check('custom-select open: active row checked exactly once', (customSelectOpen.match(/aria-selected="true"/g) || []).length === 1);
+  check('custom-select open: numeric values survive (value 7 matches)', (() => {
+    const rows = customSelectOpen.split('role="option"');
+    return rows[2].includes('aria-selected="true"'); // index 2 → second row (7 hari)
+  })());
+  check('custom-select open: flip marker present for auto-placement', customSelectOpen.includes('data-panel-up="false"'));
+
+  // Searchable: forced on, filtered by label.
+  const csx = plain(customSelectSearchable);
+  check('custom-select searchable: sticky search field + placeholder', csx.includes('position:sticky')
+    && csx.includes('Cari opsi...') && csx.includes('aria-label="Cari Daftar opsi"'));
+  check('custom-select searchable: filter + count line', csx.includes('3 dari 12 opsi'),
+    (csx.match(/\d+ dari \d+ opsi/) || [''])[0]);
+  check('custom-select searchable: only matches rendered', (customSelectSearchable.match(/role="option"/g) || []).length === 3
+    && !csx.includes('>Opsi 1<'), String((customSelectSearchable.match(/role="option"/g) || []).length));
+  check('custom-select searchable: clear button', csx.includes('aria-label="Hapus pencarian"') && csx.includes('\u00d7'));
+  check('custom-select searchable: custom placeholder honoured', plain(customSelectSearchableClear).includes('Cari opsi cepat...'));
+
+  // searchable="auto": off at 4 options, on above the threshold.
+  check('custom-select auto: no search at 4 options', !customSelectAutoShort.includes('Cari opsi'));
+  check('custom-select auto: search appears above the threshold', customSelectAutoLong.includes('Cari opsi')
+    && C.SELECT_SEARCH_THRESHOLD === 8);
+
+  // Empty results / disabled / empty list / plain strings.
+  check('custom-select no match: empty state instead of dead rows', plain(customSelectNoMatch).includes('Tidak ada opsi cocok')
+    && (customSelectNoMatch.match(/role="option"/g) || []).length === 0);
+  check('custom-select disabled: trigger disabled', customSelectDisabled.includes('disabled=""')
+    && customSelectDisabled.includes('opacity:0.45'));
+  check('custom-select empty: placeholder shown, muted', plain(customSelectEmpty).includes('>Belum ada opsi<')
+    && customSelectEmpty.includes('color:var(--text-muted)'));
+  check('custom-select strings: bare string options work', plain(customSelectStrings).includes('>alpha<')
+    && (customSelectStrings.match(/role="option"/g) || []).length === 2);
+
+  // Pure helpers.
+  check('options: strings + objects unify, blanks dropped',
+    JSON.stringify(C.normalizeOptions(['a', { value: 7, label: '7 hari', description: 'x' }, 'a', null]))
+      === JSON.stringify([{ value: 'a', label: 'a', description: '' }, { value: 7, label: '7 hari', description: 'x' }]));
+  check('options: filter matches label, value and description', C.filterOptions(C.normalizeOptions(longOptsList), 'laporan').length === 3
+    && C.filterOptions(C.normalizeOptions(longOptsList), 'OPT-1').length === 3
+    && C.filterOptions(C.normalizeOptions(longOptsList), '   ').length === 12);
+  check('options: shouldShowSearch honours auto/true/false',
+    C.shouldShowSearch('auto', 8) === false && C.shouldShowSearch('auto', 9) === true
+      && C.shouldShowSearch(true, 2) === true && C.shouldShowSearch(false, 99) === false
+      && C.shouldShowSearch(undefined, 9) === true);
+  check('options: nextHighlight wraps both ways',
+    C.nextHighlight(0, 1, 4) === 1 && C.nextHighlight(3, 1, 4) === 0
+      && C.nextHighlight(0, -1, 4) === 3 && C.nextHighlight(0, 1, 0) === -1);
+
+  // Shared foundation: ModelSelect is built on the CustomSelect tokens.
+  const modelSrc = fs.readFileSync(path.join(FRONTEND, 'src/components/ModelSelect.jsx'), 'utf8');
+  check('foundation: ModelSelect imports the shared select tokens',
+    /from '\.\/CustomSelect\.jsx'/.test(modelSrc) && /SELECT_STYLES/.test(modelSrc)
+      && /SelectTrigger/.test(modelSrc) && /SelectSearchField/.test(modelSrc) && /SelectOptionRow/.test(modelSrc));
+  check('foundation: ModelSelect keeps no private style copies',
+    !/const S = \{/.test(modelSrc) && !/IconChevron/.test(modelSrc));
+
+  // Keyboard + outside click on the new primitive.
+  const customSrc = fs.readFileSync(path.join(FRONTEND, 'src/components/CustomSelect.jsx'), 'utf8');
+  check('custom-select keyboard: arrows/Enter/Escape/Tab handled', ['ArrowDown', 'ArrowUp', 'Enter', 'Escape', 'Tab']
+    .every((k) => customSrc.includes(`e.key === '${k}'`)));
+  check('custom-select keyboard: Esc stops before the parent modal', /e\.stopPropagation\(\)/.test(customSrc));
+  check('custom-select interaction: mousedown outside + autofocus', /document\.addEventListener\('mousedown'/.test(customSrc)
+    && /inputRef\.current\?\.focus\(\)/.test(customSrc));
+  check('custom-select placement: flips up when the viewport is tight',
+    /usePanelPlacement/.test(customSrc) && /window\.innerHeight/.test(customSrc) && /panelUp/.test(customSrc));
+
+  // Project-wide: no native <select> left in the UI components.
+  const componentDir = path.join(FRONTEND, 'src/components');
+  // Strip comments first: prose may legitimately mention the banned tag.
+  const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1');
+  const offenders = fs.readdirSync(componentDir)
+    .filter((f) => f.endsWith('.jsx'))
+    .filter((f) => /<select[\s>]/.test(stripComments(fs.readFileSync(path.join(componentDir, f), 'utf8'))));
+  check('audit: zero native <select> in frontend/src/components', offenders.length === 0, offenders.join(', '));
+  const settingsSrc = fs.readFileSync(path.join(FRONTEND, 'src/components/SettingsModal.jsx'), 'utf8');
+  check('audit: SettingsModal uses CustomSelect only', !/<select[\s>]/.test(stripComments(settingsSrc))
+    && (settingsSrc.match(/<CustomSelect/g) || []).length === 5,
+    String((settingsSrc.match(/<CustomSelect/g) || []).length));
 } catch (err) {
   check(`render harness failed: ${err.message}`, false);
 } finally {

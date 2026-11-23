@@ -6,6 +6,7 @@ import { getActiveConfig } from '../config/llmConfig.js';
 import { getAppSettings } from '../config/appSettings.js';
 import { sanitizeImages } from '../config/uploads.js';
 import { resolveApprovalMode } from '../guardrails/enforcer.js';
+import { createTurnRecorder } from '../utils/turnTimeline.js';
 import {
   createSession,
   getSession,
@@ -183,6 +184,17 @@ chatRouter.post('/chat', async (req, res) => {
     res.write(`event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
+  // The stream is the only place a turn's thought blocks and their timings
+  // exist, so every event that reaches the browser is also folded into a
+  // timeline payload. It is stored on the answer row (`messages.meta`) and
+  // replayed by `getUiHistory`, which is what keeps the reloaded vertical
+  // timeline — rail, dots, "Thought for Xs", timestamp — identical to live.
+  const timeline = createTurnRecorder();
+  const emitTurn = (eventType, data) => {
+    emit(eventType, data);
+    timeline.observe(eventType, data);
+  };
+
   // Aborted when the client goes away (Stop button closes the SSE stream).
   // runAgentLoop and llmClient use it to cancel the in-flight provider request.
   const abortController = new AbortController();
@@ -329,7 +341,7 @@ chatRouter.post('/chat', async (req, res) => {
     message: userText,
     images,
     projectRoot,
-    emit,
+    emit: emitTurn,
     waitForApproval,
     history,
     sessionId, // agent loop persists all intermediate messages itself
@@ -339,6 +351,7 @@ chatRouter.post('/chat', async (req, res) => {
     approvalMode,
     maxToolSteps: appSettings.maxToolSteps,
     globalSystemPrompt: appSettings.globalSystemPrompt,
+    timeline, // persisting the turn's timeline rides on the answer row
   });
 
   // ── Engine: sesuai engineMode aplikasi (auto = OpenCode + fallback native) ─
@@ -365,7 +378,7 @@ chatRouter.post('/chat', async (req, res) => {
       let produced = false;
       const trackedEmit = (type, payload) => {
         if (type === 'token' || type === 'tool_call' || type === 'tool_result') produced = true;
-        emit(type, payload);
+        emitTurn(type, payload);
       };
 
       try {
@@ -381,12 +394,15 @@ chatRouter.post('/chat', async (req, res) => {
           maxToolSteps: appSettings.maxToolSteps,
           globalSystemPrompt: appSettings.globalSystemPrompt,
         });
-        await persistOpencodeTurn(sessionId, out, emit);
+        await persistOpencodeTurn(sessionId, out, emit, timeline.meta());
       } catch (err) {
         // An explicitly requested engine keeps its error visible; so does
         // engineMode 'opencode' (no silent fallback).
         if (!allowFallback || produced || abortController.signal.aborted) throw err;
         console.warn(`[Chat] Engine OpenCode gagal (${err.message}) — beralih ke agent loop native.`);
+        // Nothing of the failed attempt reached the browser: drop its steps so
+        // the native turn's timeline starts clean.
+        timeline.reset();
         await runNativeLoop();
       }
     } else {
@@ -403,7 +419,7 @@ chatRouter.post('/chat', async (req, res) => {
     const errorText = err.message || 'An unexpected error occurred.';
     // Persist so the error survives Ctrl+R instead of leaving the turn unanswered.
     try {
-      const errorId = await saveRawMessage(sessionId, { role: 'assistant', content: errorText, isError: true });
+      const errorId = await saveRawMessage(sessionId, { role: 'assistant', content: errorText, isError: true }, timeline.meta());
       if (errorId) emit('message_saved', { role: 'assistant', messageId: errorId });
     } catch (dbErr) {
       console.warn('[Chat] Could not save error message to DB:', dbErr.message);
@@ -421,9 +437,10 @@ chatRouter.post('/chat', async (req, res) => {
  * reload rebuilds the tool trace and the diff cards identically:
  * one `tool` row per result (its `diff` is picked up by `getUiHistory`) plus the
  * assistant answer carrying the tool calls. Call ids ride along so the rows can
- * be paired again on reload.
+ * be paired again on reload. `meta` is the turn's recorded timeline
+ * (`utils/turnTimeline.js`): it makes the reloaded trace identical to live.
  */
-async function persistOpencodeTurn(sessionId, out, emit) {
+async function persistOpencodeTurn(sessionId, out, emit, meta = null) {
   try {
     for (const result of out.toolResults) {
       await saveRawMessage(sessionId, {
@@ -445,7 +462,7 @@ async function persistOpencodeTurn(sessionId, out, emit) {
               })),
             }
           : {}),
-      });
+      }, meta);
       // Real DB id for the bubble, so Retry / Edit can address this turn.
       if (assistantId) emit?.('message_saved', { role: 'assistant', messageId: assistantId });
     }

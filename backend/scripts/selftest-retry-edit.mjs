@@ -75,12 +75,12 @@ check('route: 404 when the message is not in the session', /Message not found in
 check('chat: clientMessageId accepted from the request body', /req\.body\?\.clientMessageId/.test(chat));
 check('chat: user row id echoed as message_saved', /emit\('message_saved', \{ role: 'user', messageId: userMessageId, clientMessageId \}\)/.test(chat));
 check('chat: error reply row id echoed too', /emit\('message_saved', \{ role: 'assistant', messageId: errorId \}\)/.test(chat));
-check('chat: opencode turn emits the assistant row id', /persistOpencodeTurn\(sessionId, out, emit\)/.test(chat) && /emit\?\.\('message_saved', \{ role: 'assistant', messageId: assistantId \}\)/.test(chat));
+check('chat: opencode turn emits the assistant row id', /persistOpencodeTurn\(sessionId, out, emit, timeline\.meta\(\)\)/.test(chat) && /emit\?\.\('message_saved', \{ role: 'assistant', messageId: assistantId \}\)/.test(chat));
 
 const queries = src('src/db/queries.js');
 check('queries: saveRawMessage returns insertId', /return result\?\.insertId \?\? null;/.test(queries));
 check('queries: history reads the messages table (truncate cleans LLM context)', /FROM messages WHERE session_id = \? AND role != \?/.test(queries));
-check('queries: UI history selects id (truncate target after reload)', /SELECT id, role, content, raw_message, created_at FROM messages/.test(queries));
+check('queries: UI history selects id (truncate target after reload)', /SELECT id, role, content, raw_message, meta, created_at FROM messages/.test(queries));
 
 const loop = src('src/agent/agentLoop.js');
 check('agentLoop: persist forwards the row id', /const isBubble = msgObject\.role === 'assistant' \|\| msgObject\.role === 'user';/.test(loop) && /if \(messageId && isBubble\) emit\('message_saved', \{ role: msgObject\.role, messageId \}\)/.test(loop));

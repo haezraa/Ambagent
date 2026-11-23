@@ -58,13 +58,18 @@ const steps = [
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ambagent-timeline-'));
 const entry = path.join(FRONTEND, 'scripts', '.timeline-render-entry.jsx');
 // The bundle stays inside the frontend tree so its `react`/`react-dom` imports
-// resolve against frontend/node_modules when node imports it below.
-const outfile = path.join(FRONTEND, 'scripts', '.timeline-render-out.mjs');
+// resolve against frontend/node_modules when node requires it below. CJS on
+// purpose: `react-syntax-highlighter` (pulled in by MessageBubble) calls
+// `require('react')`, which an ESM output cannot honour.
+const outfile = path.join(FRONTEND, 'scripts', '.timeline-render-out.cjs');
 
 fs.writeFileSync(entry, `
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import AgentTimeline from '../src/components/AgentTimeline.jsx';
+import MessageBubble from '../src/components/MessageBubble.jsx';
+import { buildTimeline } from '../src/utils/agentSteps.js';
+import { createTurnRecorder, stepsFromMeta } from '../../backend/src/utils/turnTimeline.js';
 
 export const html = renderToStaticMarkup(
   <AgentTimeline
@@ -74,6 +79,45 @@ export const html = renderToStaticMarkup(
     answer={<div className="markdown-body">Ringkasan akhir</div>}
   />
 );
+
+// ── Simpan → getUiHistory → render ──────────────────────────────────────────
+// The backend recorder turns the very events the SSE stream emits into the
+// payload stored on the answer row (messages.meta); stepsFromMeta() replays it
+// and the reloaded bubble must draw the same timeline as the live stream, with
+// no browser and no database in between.
+const clock = { t: 1000 };
+const rec = createTurnRecorder({ now: () => clock.t });
+rec.observe('thinking', { content: 'perlu lihat folder dulu' });            clock.t += 4000;
+rec.observe('tool_call', { tool: 'read_file', args: { path: 'src/app.js' } }); clock.t += 800;
+rec.observe('tool_result', { tool: 'read_file', result: { path: 'src/app.js', totalLines: 20, returnedLines: 20 } });
+rec.observe('thinking', { content: 'sekarang menulis jawaban' });            clock.t += 2500;
+export const replayed = stepsFromMeta(rec.meta());
+
+// The same turn as the live stream saw it: thoughts timed by the gap to the
+// next event, tool results attached after the fact.
+const liveSteps = [
+  { type: 'thinking', content: 'perlu lihat folder dulu', at: 1000 },
+  { type: 'tool_call', tool: 'read_file', args: { path: 'src/app.js' }, at: 5000 },
+  { type: 'tool_result', tool: 'read_file', result: { path: 'src/app.js', totalLines: 20, returnedLines: 20 } },
+  { type: 'thinking', content: 'sekarang menulis jawaban', at: 5800 },
+];
+const shape = (nodes) => nodes.map((n) => ({ kind: n.kind, label: n.label, seconds: n.seconds ?? null, status: n.status ?? null, tool: n.tool ?? null }));
+export const liveNodes = shape(buildTimeline(liveSteps, [], clock.t));
+export const replayNodes = shape(buildTimeline(replayed, [], clock.t));
+
+export const reloadedHtml = renderToStaticMarkup(
+  <MessageBubble
+    message={{
+      id: 'db-7',
+      role: 'assistant',
+      content: 'Ringkasan akhir',
+      status: 'complete',
+      toolTrace: replayed,
+      diffs: [],
+      createdAt: new Date(2026, 10, 20, 19, 4).getTime(),
+    }}
+  />
+);
 `);
 
 try {
@@ -81,14 +125,16 @@ try {
     entryPoints: [entry],
     outfile,
     bundle: true,
-    format: 'esm',
+    format: 'cjs',
     platform: 'node',
     jsx: 'automatic',
     external: ['react', 'react-dom', 'react-dom/server'],
     logLevel: 'warning',
   });
 
-  const { html } = await import(pathToFileURL(outfile).href);
+  const { createRequire } = await import('node:module');
+  const requireFromScripts = createRequire(pathToFileURL(outfile).href);
+  const { html, reloadedHtml, liveNodes, replayNodes, replayed } = requireFromScripts(outfile);
 
   check('Bash row with command summary', html.includes('Bash') && html.includes('npm test'));
   check('Bash box: IN / OUT labels', html.includes('>IN<') && html.includes('>OUT<'));
@@ -107,6 +153,18 @@ try {
 
   // Expanded state is internal, so check the toggle affordance exists instead.
   check('diff steps expose a toggle', html.includes('aria-expanded="false"') && html.includes('51 lines'));
+
+  // ── Simpan → getUiHistory → render (the F5 bug) ───────────────────────────
+  check('replay: thoughts come back as live `thinking` steps', replayed.length === 3 && replayed[0].type === 'thinking' && replayed[1].type === 'tool_call' && replayed[2].type === 'thinking');
+  check('replay: frozen thought durations', replayed[0].durationMs === 4000 && replayed[2].durationMs === 2500, JSON.stringify(replayed.map((s) => s.durationMs ?? null)));
+  check('replay: tool step keeps its result', replayed[1].result?.path === 'src/app.js' && replayed[1].tool === 'read_file');
+  check('replay: buildTimeline output identical to live', JSON.stringify(liveNodes) === JSON.stringify(replayNodes), JSON.stringify(replayNodes));
+  check('reloaded bubble: "Thought for 4s"', /Thought for 4s/.test(reloadedHtml));
+  check('reloaded bubble: second thought "for 3s"', /Thought for 3s/.test(reloadedHtml));
+  check('reloaded bubble: Read row + path', reloadedHtml.includes('>Read<') && reloadedHtml.includes('src/app.js'));
+  check('reloaded bubble: timestamp kept', /0?7:04\s?PM/.test(reloadedHtml));
+  check('reloaded bubble: answer text kept', reloadedHtml.includes('Ringkasan akhir'));
+  check('reloaded bubble: vertical connector drawn', reloadedHtml.includes('width:1px') && reloadedHtml.includes('border-radius:50%'));
 } catch (err) {
   check(`render harness failed: ${err.message}`, false);
 } finally {

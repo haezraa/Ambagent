@@ -86,6 +86,7 @@ export async function initDb() {
       role        ENUM('user','assistant','tool','system') NOT NULL,
       content     LONGTEXT        NULL,
       raw_message JSON            NOT NULL,
+      meta        JSON            NULL,
       created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
       CONSTRAINT fk_messages_session
         FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
@@ -118,6 +119,27 @@ export async function initDb() {
   }
 
   // Legacy rows predate `content` being nullable — keep it as-is, nothing to do.
+
+  // ── Migration: messages.meta ───────────────────────────────────────────────
+  // Per-turn timeline metadata (thought blocks with their durations, tool steps
+  // with their status/snapshotId). Nullable on purpose: rows written before the
+  // column existed stay valid and `foldUiHistory` folds them the legacy way, so
+  // an existing database upgrades without error and without a backfill.
+  const [metaCols] = await db.execute(`
+    SELECT COLUMN_NAME
+      FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME   = 'messages'
+       AND COLUMN_NAME  = 'meta'
+  `);
+
+  if (metaCols.length === 0) {
+    await db.execute(`
+      ALTER TABLE messages
+        ADD COLUMN meta JSON NULL AFTER raw_message
+    `);
+    console.log('[DB] Migration applied: messages.meta added.');
+  }
 
   console.log('[DB] Schema ready.');
 }
