@@ -73,7 +73,18 @@ export function compactToolResult(toolName, result) {
       return { path, count: result.count };
 
     default:
-      // Unknown tool (another engine's vocabulary): keep the bits the trace can show.
-      return { path, snapshotId, output: clip(result.output ?? result.content) };
+      // Unknown tool (another engine's vocabulary: `write`, `edit`, `patch`, …):
+      // keep the bits the trace can show — including the line counts the Write /
+      // Edit rows fold out, which must survive a reload just like live.
+      return {
+        path,
+        snapshotId,
+        output: clip(result.output ?? result.content),
+        ...(result.lineCount != null ? { lineCount: result.lineCount } : {}),
+        ...(result.added != null || result.addedLines != null
+          ? { added: result.added ?? result.addedLines } : {}),
+        ...(result.removed != null || result.removedLines != null
+          ? { removed: result.removed ?? result.removedLines } : {}),
+      };
   }
 }

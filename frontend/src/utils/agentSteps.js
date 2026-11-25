@@ -112,13 +112,24 @@ export function buildTimeline(trace, diffs, now = null) {
   }
 
   // Match each noticed diff to the step that produced it; anything left over is
-  // rendered on its own so a diff is never silently dropped.
+  // rendered on its own so a diff is never silently dropped. Paths are compared
+  // by suffix too: an engine reports the resolved absolute path in `args` while
+  // the diff keeps the workspace-relative one, and an exact match would strand
+  // the diff under its own node instead of inside the Write / Edit row.
   const left = Array.isArray(diffs) ? diffs.filter(Boolean).slice() : [];
+  const normPath = (p) => String(p).replace(/\\/g, '/');
+  const sameFile = (a, b) => {
+    if (!a || !b) return false;
+    const na = normPath(a);
+    const nb = normPath(b);
+    return na === nb || na.endsWith(`/${nb}`) || nb.endsWith(`/${na}`);
+  };
+
   for (const node of nodes) {
     if (node.kind === 'thought' || node.diff || !node.args) continue;
     const path = describe(node).path;
     if (!path) continue;
-    const i = left.findIndex((d) => d.filePath === path || d.fileName === path);
+    const i = left.findIndex((d) => sameFile(d.filePath, path) || sameFile(d.fileName, path));
     if (i !== -1) { node.diff = left[i]; left.splice(i, 1); }
   }
   for (const diff of left) nodes.push({ kind: 'diff', tool: null, label: 'Diff', diff, result: null, error: null, status: 'done' });

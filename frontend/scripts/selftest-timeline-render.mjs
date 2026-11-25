@@ -70,6 +70,7 @@ import AgentTimeline from '../src/components/AgentTimeline.jsx';
 import MessageBubble from '../src/components/MessageBubble.jsx';
 import { buildTimeline } from '../src/utils/agentSteps.js';
 import { createTurnRecorder, stepsFromMeta } from '../../backend/src/utils/turnTimeline.js';
+import { foldUiHistory } from '../../backend/src/db/queries.js';
 
 export const html = renderToStaticMarkup(
   <AgentTimeline
@@ -105,6 +106,71 @@ const shape = (nodes) => nodes.map((n) => ({ kind: n.kind, label: n.label, secon
 export const liveNodes = shape(buildTimeline(liveSteps, [], clock.t));
 export const replayNodes = shape(buildTimeline(replayed, [], clock.t));
 
+// ── Write / Edit: simpan → getUiHistory → render ────────────────────────────
+// The bug: after F5 the Write / Edit row lost its "4 lines" / "Added 3 lines"
+// toggle and the code preview under it. The diff now rides on the recorded step
+// (and is borrowed from the tool row when meta predates it), so the reloaded row
+// must still be an expandable button with the diff lines inside.
+const writeDiff = {
+  filePath: 'src/note.txt',
+  fileName: 'note.txt',
+  addedLines: 4,
+  removedLines: 0,
+  snapshotId: 'snap-w',
+  truncated: false,
+  diffLines: [
+    { type: 'add', content: 'baris satu' },
+    { type: 'add', content: 'baris dua' },
+    { type: 'add', content: 'baris tiga' },
+    { type: 'add', content: 'baris empat' },
+  ],
+};
+const editDiff = {
+  filePath: 'src/app.js',
+  fileName: 'app.js',
+  addedLines: 3,
+  removedLines: 0,
+  snapshotId: 'snap-e',
+  truncated: false,
+  diffLines: [
+    { type: 'context', content: 'function main() {' },
+    { type: 'add', content: 'return dua;' },
+    { type: 'add', content: 'return tiga;' },
+    { type: 'add', content: 'return empat;' },
+  ],
+};
+
+const rec2 = createTurnRecorder({ now: () => 1_000 });
+rec2.observe('thinking', { content: 'menulis file' });
+rec2.observe('tool_call', { tool: 'write_file', args: { path: 'src/note.txt' } });
+rec2.observe('tool_result', { tool: 'write_file', result: { success: true, path: 'src/note.txt', lineCount: 4, diff: writeDiff } });
+rec2.observe('tool_call', { tool: 'edit_file', args: { path: 'src/app.js' } });
+rec2.observe('tool_result', { tool: 'edit_file', result: { success: true, path: 'src/app.js', added: 3, removed: 0, diff: editDiff } });
+
+const dbRows = [
+  {
+    id: 1, role: 'user', content: 'tulis catatan',
+    raw_message: JSON.stringify({ role: 'user', content: 'tulis catatan' }),
+    meta: null, created_at: '2026-11-20 19:04:00',
+  },
+  {
+    id: 2, role: 'assistant', content: 'Selesai.',
+    raw_message: JSON.stringify({ role: 'assistant', content: 'Selesai.' }),
+    meta: JSON.stringify(rec2.meta()), created_at: '2026-11-20 19:04:00',
+  },
+];
+const dbBubble = foldUiHistory(dbRows)[1];
+
+// Closed: the badge is an expandable button, not plain text.
+export const writeEditClosed = renderToStaticMarkup(
+  <AgentTimeline steps={dbBubble.steps} diffs={dbBubble.diffs ?? []} createdAt={new Date(2026, 10, 20, 19, 4).getTime()} />
+);
+// Expanded: the harness seam opens every diff row so DiffBody is rendered.
+export const writeEditOpen = renderToStaticMarkup(
+  <AgentTimeline steps={dbBubble.steps} diffs={dbBubble.diffs ?? []} createdAt={new Date(2026, 10, 20, 19, 4).getTime()} uiPrefs={{ autoExpandDiff: true }} />
+);
+export const writeEditNodes = shape(buildTimeline(dbBubble.steps, dbBubble.diffs ?? [], 9_999));
+
 export const reloadedHtml = renderToStaticMarkup(
   <MessageBubble
     message={{
@@ -134,7 +200,7 @@ try {
 
   const { createRequire } = await import('node:module');
   const requireFromScripts = createRequire(pathToFileURL(outfile).href);
-  const { html, reloadedHtml, liveNodes, replayNodes, replayed } = requireFromScripts(outfile);
+  const { html, reloadedHtml, liveNodes, replayNodes, replayed, writeEditClosed, writeEditOpen, writeEditNodes } = requireFromScripts(outfile);
 
   check('Bash row with command summary', html.includes('Bash') && html.includes('npm test'));
   check('Bash box: IN / OUT labels', html.includes('>IN<') && html.includes('>OUT<'));
@@ -165,6 +231,19 @@ try {
   check('reloaded bubble: timestamp kept', /0?7:04\s?PM/.test(reloadedHtml));
   check('reloaded bubble: answer text kept', reloadedHtml.includes('Ringkasan akhir'));
   check('reloaded bubble: vertical connector drawn', reloadedHtml.includes('width:1px') && reloadedHtml.includes('border-radius:50%'));
+
+  // ── Write / Edit: badge + diff body after F5 ──────────────────────────────
+  check('replay: write node keeps lineCount for the badge', writeEditNodes.some((n) => n.kind === 'write' && n.label === 'Write'));
+  check('closed: "4 lines" badge rendered', writeEditClosed.includes('4 lines'));
+  check('closed: "Added 3 lines" badge rendered', writeEditClosed.includes('Added 3 lines'));
+  check('closed: badge is an expandable button, not plain text', /<button[^>]*aria-expanded="false"[\s\S]{0,900}?4 lines/.test(writeEditClosed));
+  check('closed: edit badge is expandable too', /<button[^>]*aria-expanded="false"[\s\S]{0,900}?Added 3 lines/.test(writeEditClosed));
+  check('closed: diff body still collapsed', !writeEditClosed.includes('baris satu') && !writeEditClosed.includes('return dua;'));
+  check('expanded: write diff lines rendered', writeEditOpen.includes('baris satu') && writeEditOpen.includes('baris empat'));
+  check('expanded: edit diff lines rendered', writeEditOpen.includes('return dua;') && writeEditOpen.includes('return empat;'));
+  check('expanded: diff row keeps its path', writeEditOpen.includes('src/note.txt') && writeEditOpen.includes('src/app.js'));
+  check('expanded: Pulihkan button present (2 snapshots)', (writeEditOpen.match(/title="Pulihkan/g) || []).length === 2);
+  check('replay: diff matched onto the Write node, no stray Diff node', writeEditNodes.filter((n) => n.kind === 'diff').length === 0);
 } catch (err) {
   check(`render harness failed: ${err.message}`, false);
 } finally {

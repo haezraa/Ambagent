@@ -166,8 +166,11 @@ function RestoreButton({ snapshotId, onRestored }) {
 
 function Node({ node, streaming, first, last, onOpenFile, onRestored, uiPrefs = null }) {
   // Default expand mengikuti preferensi tampilan (Pengaturan → Storage & Tampilan).
+  // `autoExpandDiff` juga dipakai harness render SSR untuk memeriksa isi
+  // `DiffBody` (Write / Edit) tanpa browser; bawaannya tetap tertutup.
   const defaultOpen = node.kind === 'thought' ? uiPrefs?.autoExpandThought
     : node.kind === 'bash' ? uiPrefs?.autoExpandBash
+    : (node.kind === 'write' || node.kind === 'edit' || node.kind === 'delete') ? uiPrefs?.autoExpandDiff
     : undefined;
   const [open, setOpen] = useState(defaultOpen ?? false);
   useEffect(() => { if (defaultOpen !== undefined) setOpen(defaultOpen); }, [defaultOpen]);

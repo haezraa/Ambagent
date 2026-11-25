@@ -60,6 +60,21 @@ function check(label, ok, extra = '') {
   check('replay: zero duration → no "for Xs"', bare[0].seconds === undefined);
 }
 
+{
+  // An engine reports the resolved absolute path in `args` while the diff keeps
+  // the workspace-relative one: an exact-match-only lookup stranded the diff in
+  // its own node and left the Write row with no code to fold out.
+  const diff = { filePath: 'note.txt', fileName: 'note.txt', addedLines: 2, removedLines: 0, diffLines: [{ type: 'add', content: 'isi' }] };
+  const trace = [
+    { type: 'tool_call', tool: 'write_file', args: { path: 'C:/ws/proj/note.txt' }, at: 1000 },
+    { type: 'tool_result', tool: 'write_file', result: { path: 'note.txt', lineCount: 2, diff } },
+  ];
+  const nodes = buildTimeline(trace, [diff], 5000);
+  check('abs path: diff attached to the write node', nodes.length === 1 && nodes[0].kind === 'write' && nodes[0].diff?.filePath === 'note.txt');
+  check('abs path: no stray Diff node', nodes.filter((n) => n.kind === 'diff').length === 0);
+  check('abs path: badge data present', nodes[0].view.lineCount === 2);
+}
+
 // ── Reload shape: one call step carrying its compacted result ────────────────
 {
   const trace = [

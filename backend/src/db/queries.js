@@ -232,6 +232,52 @@ function parseMeta(value) {
 }
 
 /**
+ * Attach this turn's stored diffs to the replayed tool steps that lack one.
+ *
+ * `meta` written before diffs were recorded (or a step whose diff was capped
+ * away) still has the full diff sitting in the turn's `tool` row, so it is
+ * borrowed here rather than dropped: without it the `Write` / `Edit` row loses
+ * both its `4 lines` / `Added 3 lines` toggle and the code preview.
+ *
+ * @param {Array<object>} steps  replayed steps, mutated in place
+ * @param {Array<object>} diffs  diffs collected from this turn's tool rows
+ * @returns {Array<object>} diffs that no step claimed (rendered on their own)
+ */
+function attachRowDiffs(steps, diffs) {
+  const used = new Set();
+
+  for (const step of steps) {
+    if (step?.type !== 'tool_call') continue;
+    const target = step.result?.path ?? step.args?.path ?? step.args?.filePath ?? null;
+    if (!target) continue;
+
+    const i = diffs.findIndex((diff, idx) => !used.has(idx) && sameFile(target, diff?.filePath ?? diff?.fileName));
+    if (i === -1) continue;
+
+    // Recorded with its own diff: the tool row's copy is redundant, so it is
+    // dropped rather than shipped twice and matched again in the browser.
+    used.add(i);
+    if (step.result?.diff) continue;
+
+    step.result = { ...(step.result ?? {}), diff: diffs[i] };
+  }
+
+  return diffs.filter((_, idx) => !used.has(idx));
+}
+
+/**
+ * Same file? A step's `path` may be absolute (an engine passes the resolved
+ * path in its args) while the diff records the workspace-relative one.
+ */
+function sameFile(a, b) {
+  if (!a || !b) return false;
+  const norm = (p) => String(p).replace(/\\/g, '/');
+  const na = norm(a);
+  const nb = norm(b);
+  return na === nb || na.endsWith(`/${nb}`) || nb.endsWith(`/${na}`);
+}
+
+/**
  * Fold raw `messages` rows into the bubbles the UI renders.
  *
  * Split out of the query so the shape a page reload gets can be checked without
@@ -291,18 +337,26 @@ export function foldUiHistory(rows) {
       // `meta` existed (or turns with no timeline) fall back to the legacy fold:
       // each call re-paired with its stored, compacted result.
       const recorded = stepsFromMeta(parseMeta(row.meta));
-      const steps = recorded.length > 0
-        ? recorded
-        : pendingCalls.map(({ id, ...call }) => {
-            const result = id ? results.get(id) : null;
-            return {
-              type: 'tool_call',
-              tool: call.name,
-              args: call.args ?? {},
-              result: result ?? null,
-              ...(result?.error ? { error: result.error } : {}),
-            };
-          });
+      let steps;
+      if (recorded.length > 0) {
+        // A `Write` / `Edit` row is only expandable when it carries a diff. New
+        // turns store one in `meta`; older meta rows did not, so the full diff
+        // from this turn's `tool` rows is attached here instead of being lost.
+        // Consumed diffs are removed so the card is never drawn twice.
+        pendingDiffs = attachRowDiffs(recorded, pendingDiffs);
+        steps = recorded;
+      } else {
+        steps = pendingCalls.map(({ id, ...call }) => {
+          const result = id ? results.get(id) : null;
+          return {
+            type: 'tool_call',
+            tool: call.name,
+            args: call.args ?? {},
+            result: result ?? null,
+            ...(result?.error ? { error: result.error } : {}),
+          };
+        });
+      }
 
       out.push({
         id: row.id,

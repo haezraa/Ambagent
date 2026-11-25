@@ -20,10 +20,62 @@ import { compactToolResult } from './toolSummary.js';
 // whole reasoning, which the collapsed row never shows.
 const MAX_THOUGHT = 2000;
 
+// A file diff is the only way the `Write` / `Edit` rows get their code preview
+// back after a reload, so it is stored — but capped, because `messages.meta` is
+// a JSON column and a 5k-line rewrite must not bloat every row. The card shows
+// the head of the diff and says it was clipped (`DiffBody` reads `truncated`).
+export const MAX_DIFF_CHARS = 16000;
+
 const clipText = (value) => {
   const text = typeof value === 'string' ? value : String(value ?? '');
   return text.length > MAX_THOUGHT ? `${text.slice(0, MAX_THOUGHT)}…` : text;
 };
+
+/**
+ * Shrink a diff to something worth storing, never to nothing.
+ *
+ * Keeps the summary numbers (`addedLines` / `removedLines` / `snapshotId`) whole
+ * — those drive the `+3 -1` badge and the `Pulihkan` button — and drops the
+ * trailing `diffLines` once the JSON would pass `MAX_DIFF_CHARS`.
+ *
+ * @param {object|null|undefined} diff
+ * @returns {object|null} capped diff, or null when there is nothing to show
+ */
+export function capDiff(diff) {
+  if (!diff || typeof diff !== 'object') return null;
+
+  const base = {
+    filePath: diff.filePath ?? null,
+    fileName: diff.fileName ?? null,
+    addedLines: diff.addedLines ?? null,
+    removedLines: diff.removedLines ?? null,
+    snapshotId: diff.snapshotId ?? null,
+    ...(diff.created ? { created: true } : {}),
+  };
+
+  let kept = (Array.isArray(diff.diffLines) ? diff.diffLines : [])
+    .map((line) => ({ type: line?.type ?? 'context', content: String(line?.content ?? '') }));
+  if (kept.length === 0) return null;
+
+  let truncated = Boolean(diff.truncated);
+  const size = (lines) => JSON.stringify({ ...base, diffLines: lines, truncated }).length;
+  const fits = (lines) => size(lines) <= MAX_DIFF_CHARS;
+
+  // Drop from the tail: the head of a diff is what the card shows first.
+  while (kept.length > 1 && !fits(kept)) {
+    kept = kept.slice(0, Math.max(1, Math.floor(kept.length * 0.9)));
+    truncated = true;
+  }
+
+  // A single enormous line still has to fit: clip its content, not the line.
+  if (!fits(kept)) {
+    const budget = Math.max(0, MAX_DIFF_CHARS - size([{ type: kept[0].type, content: '' }]) - 2);
+    kept = [{ type: kept[0].type, content: `${kept[0].content.slice(0, budget)}…` }];
+    truncated = true;
+  }
+
+  return { ...base, diffLines: kept, truncated };
+}
 
 /**
  * @param {{ now?: () => number }} [options] injectable clock, for tests
@@ -73,10 +125,16 @@ export function createTurnRecorder({ now = Date.now } = {}) {
             const node = steps[i];
             if (node.type !== 'tool' || node.tool !== payload.tool) continue;
             if (node.status !== 'running' || node.result != null) continue;
-            node.result = compactToolResult(node.tool, payload.result);
+            const compact = compactToolResult(node.tool, payload.result);
+            // The diff carries the line counts and the code preview the Write /
+            // Edit rows fold out; the compact result drops it, so it is stored
+            // here (capped) instead of being lost on reload.
+            const diff = capDiff(payload.result?.diff);
+            node.result = diff ? { ...(compact ?? {}), diff } : compact;
             node.error  = payload.error ?? payload.result?.error ?? null;
             node.status = node.error ? 'error' : 'done';
-            if (node.result?.snapshotId) node.snapshotId = node.result.snapshotId;
+            const snapshotId = node.result?.snapshotId ?? node.result?.diff?.snapshotId ?? null;
+            if (snapshotId) node.snapshotId = snapshotId;
             break;
           }
           break;
@@ -102,6 +160,28 @@ export function createTurnRecorder({ now = Date.now } = {}) {
       steps = [];
       openThought = null;
     },
+  };
+}
+
+/**
+ * A stored tool step back as the `result` the live stream carried.
+ *
+ * The recorded payload is the compact result plus the capped `diff`; the numbers
+ * the Write / Edit rows read (`lineCount`, `added`, `removed`, `snapshotId`) are
+ * copied onto it so a replayed step is shaped exactly like a live one.
+ */
+function restoreResult(step) {
+  const stored = step?.result;
+  if (!stored || typeof stored !== 'object') return stored ?? null;
+
+  const diff = stored.diff ?? null;
+  return {
+    ...stored,
+    ...(diff ? { diff } : {}),
+    ...(stored.lineCount == null && diff?.addedLines != null ? { lineCount: diff.addedLines } : {}),
+    ...(stored.added == null && diff?.addedLines != null ? { added: diff.addedLines } : {}),
+    ...(stored.removed == null && diff?.removedLines != null ? { removed: diff.removedLines } : {}),
+    ...(stored.snapshotId == null && diff?.snapshotId ? { snapshotId: diff.snapshotId } : {}),
   };
 }
 
@@ -136,7 +216,7 @@ export function stepsFromMeta(meta) {
         type  : 'tool_call',
         tool  : step.tool,
         args  : step.args ?? {},
-        result: step.result ?? null,
+        result: restoreResult(step),
         ...(step.error ? { error: step.error } : {}),
         ...(step.snapshotId ? { snapshotId: step.snapshotId } : {}),
         ...(Number.isFinite(step.at) ? { at: step.at } : {}),

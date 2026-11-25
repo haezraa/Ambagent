@@ -21,7 +21,7 @@
 
 import { compactToolResult } from '../src/utils/toolSummary.js';
 import { foldUiHistory } from '../src/db/queries.js';
-import { createTurnRecorder, stepsFromMeta } from '../src/utils/turnTimeline.js';
+import { createTurnRecorder, stepsFromMeta, capDiff, MAX_DIFF_CHARS } from '../src/utils/turnTimeline.js';
 
 let failures = 0;
 function check(label, ok, extra = '') {
@@ -219,7 +219,8 @@ const clock = () => {
   ];
   const out = foldUiHistory(rows);
   check('replay: thought + tool turn keeps both rows', out[0].steps?.length === 2 && out[0].steps[0].type === 'thinking' && out[0].steps[1].tool === 'write_file');
-  check('replay: diff still collected from the tool row', out[0].diffs?.[0]?.filePath === 'b.js');
+  check('replay: diff merged onto the step from the tool row', out[0].steps[1].result?.diff?.filePath === 'b.js');
+  check('replay: merged diff not drawn twice', out[0].diffs === undefined);
   check('replay: snapshotId available for the restore button', out[0].steps[1].result?.snapshotId === 'snap-9');
 }
 
@@ -239,6 +240,122 @@ const clock = () => {
   const rows = [row(1, 'assistant', 'Beres.', { role: 'assistant', content: 'Beres.' }, '{not json')];
   const out = foldUiHistory(rows);
   check('legacy: malformed meta does not break the reload', out.length === 1 && out[0].content === 'Beres.' && out[0].steps === undefined);
+}
+
+// ── Write / Edit: diff + line counts survive save → getUiHistory ─────────────
+
+const writeDiff = {
+  filePath: 'src/note.txt',
+  fileName: 'note.txt',
+  addedLines: 4,
+  removedLines: 0,
+  diffLines: [
+    { type: 'add', content: 'baris 1' },
+    { type: 'add', content: 'baris 2' },
+    { type: 'add', content: 'baris 3' },
+    { type: 'add', content: 'baris 4' },
+  ],
+  truncated: false,
+};
+
+const editDiff = {
+  filePath: 'src/app.js',
+  fileName: 'app.js',
+  addedLines: 3,
+  removedLines: 1,
+  diffLines: [
+    { type: 'context', content: 'function main() {' },
+    { type: 'remove', content: '  return 1;' },
+    { type: 'add', content: '  return 2;' },
+    { type: 'add', content: '  // catatan' },
+    { type: 'add', content: '  // catatan 2' },
+  ],
+  truncated: false,
+};
+
+{
+  // The turn exactly as the native loop emits it: thought, Write, Edit, answer.
+  const c = clock();
+  const rec = createTurnRecorder({ now: c.now });
+  rec.observe('thinking', { content: 'menulis file' });
+  c.tick(2000);
+  rec.observe('tool_call', { tool: 'write_file', args: { path: 'src/note.txt', content: 'baris 1\nbaris 2\nbaris 3\nbaris 4' } });
+  rec.observe('tool_result', {
+    tool: 'write_file',
+    result: { success: true, path: 'src/note.txt', lineCount: 4, bytesWritten: 32, diff: { ...writeDiff, snapshotId: 'snap-w' } },
+  });
+  c.tick(1200);
+  rec.observe('tool_call', { tool: 'edit_file', args: { path: 'src/app.js' } });
+  rec.observe('tool_result', {
+    tool: 'edit_file',
+    result: { success: true, path: 'src/app.js', totalLines: 5, diff: { ...editDiff, snapshotId: 'snap-e' } },
+  });
+  c.tick(800);
+  const meta = rec.meta();
+
+  const stored = meta.timeline.filter((s) => s.type === 'tool');
+  check('write: diff stored in meta.timeline', stored[0].result?.diff?.diffLines?.length === 4, JSON.stringify(stored[0].result ?? null).slice(0, 80));
+  check('write: lineCount stored for the "4 lines" badge', stored[0].result?.lineCount === 4);
+  check('write: snapshotId survives for the Pulihkan button', stored[0].result?.diff?.snapshotId === 'snap-w');
+  check('edit: added/removed stored for the "Added 3 lines" badge', stored[1].result?.added === 3 && stored[1].result?.removed === 1);
+  check('edit: diff body stored', stored[1].result?.diff?.diffLines?.length === 5);
+
+  // Save → getUiHistory → steps
+  const rows = [
+    row(1, 'user', 'tulis catatan', { role: 'user', content: 'tulis catatan' }),
+    row(2, 'assistant', null, { role: 'assistant', content: null, tool_calls: [
+      { id: 'w1', type: 'function', function: { name: 'write_file', arguments: '{"path":"src/note.txt"}' } },
+      { id: 'e1', type: 'function', function: { name: 'edit_file', arguments: '{"path":"src/app.js"}' } },
+    ] }),
+    row(3, 'tool', JSON.stringify({ success: true, path: 'src/note.txt', lineCount: 4, diff: { ...writeDiff, snapshotId: 'snap-w' } }), { role: 'tool', tool_call_id: 'w1' }),
+    row(4, 'tool', JSON.stringify({ success: true, path: 'src/app.js', diff: { ...editDiff, snapshotId: 'snap-e' } }), { role: 'tool', tool_call_id: 'e1' }),
+    row(5, 'assistant', 'Selesai.', { role: 'assistant', content: 'Selesai.' }, meta),
+  ];
+  const out = foldUiHistory(rows);
+  const bubble = out[1];   // out[0] is the user turn
+  const steps = bubble.steps ?? [];
+  const writeStep = steps.find((s) => s.tool === 'write_file');
+  const editStep = steps.find((s) => s.tool === 'edit_file');
+
+  check('cycle: write step replayed with its diff', writeStep?.result?.diff?.diffLines?.[0]?.content === 'baris 1');
+  check('cycle: write step keeps lineCount', writeStep?.result?.lineCount === 4);
+  check('cycle: edit step replayed with added/removed', editStep?.result?.added === 3 && editStep?.result?.removed === 1);
+  check('cycle: edit step keeps its diff body', editStep?.result?.diff?.diffLines?.length === 5);
+  check('cycle: snapshot ids reach the restore button', writeStep?.result?.diff?.snapshotId === 'snap-w' && editStep?.result?.diff?.snapshotId === 'snap-e');
+  check('cycle: no duplicate diff nodes', bubble.diffs === undefined);
+}
+
+{
+  // meta written before diffs were recorded: the full diff still sits in the
+  // tool row, so the fold must borrow it instead of losing the preview.
+  const oldMeta = {
+    timeline: [
+      { type: 'thought', text: 'menulis', at: 1, durationMs: 1000 },
+      { type: 'tool', tool: 'write_file', args: { path: 'C:/ws/src/note.txt' }, at: 2, result: { path: 'src/note.txt', lineCount: 4 }, error: null, status: 'done' },
+    ],
+  };
+  const rows = [
+    row(1, 'tool', JSON.stringify({ path: 'src/note.txt', lineCount: 4, diff: { ...writeDiff, snapshotId: 'snap-w' } }), { role: 'tool', tool_call_id: 'w1' }),
+    row(2, 'assistant', 'Selesai.', { role: 'assistant', content: 'Selesai.' }, JSON.stringify(oldMeta)),
+  ];
+  const out = foldUiHistory(rows);
+  const step = out[0].steps?.find((s) => s.tool === 'write_file');
+  check('legacy meta: diff borrowed from the tool row', step?.result?.diff?.diffLines?.length === 4);
+  check('legacy meta: absolute args still match the relative diff path', step?.result?.diff?.filePath === 'src/note.txt');
+  check('legacy meta: borrowed diff not also rendered alone', out[0].diffs === undefined);
+}
+
+{
+  // A capped diff must stay usable: numbers kept, body clipped, never emptied.
+  const huge = Array.from({ length: 4000 }, (_, i) => ({ type: 'add', content: `baris ${i} ${'x'.repeat(20)}` }));
+  const capped = capDiff({ ...writeDiff, addedLines: 4000, diffLines: huge });
+  check('cap: body clipped under the JSON budget', JSON.stringify(capped).length <= MAX_DIFF_CHARS, `${JSON.stringify(capped).length} chars`);
+  check('cap: numbers + snapshot kept whole', capped.addedLines === 4000 && capped.diffLines.length > 0 && capped.truncated === true);
+  check('cap: DiffBody still has lines to show', Array.isArray(capped.diffLines) && capped.diffLines[0].content.startsWith('baris 0'));
+
+  const oneGiant = capDiff({ filePath: 'a.js', addedLines: 1, removedLines: 0, diffLines: [{ type: 'add', content: 'y'.repeat(50_000) }] });
+  check('cap: single huge line clipped, not dropped', oneGiant.diffLines.length === 1 && oneGiant.diffLines[0].content.length < 50_000 && oneGiant.truncated === true);
+  check('cap: null diff stays null', capDiff(null) === null && capDiff({ diffLines: [] }) === null);
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`);
