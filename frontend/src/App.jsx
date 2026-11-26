@@ -9,7 +9,8 @@ const SIDEBAR_WIDTH = 248;
 const S = {
   app: { display: 'flex', height: '100vh', backgroundColor: 'var(--bg-primary)', overflow: 'hidden' },
   // Collapsing animates the wrapper's width; the sidebar itself keeps its
-  // natural width so its contents do not reflow mid-transition.
+  // natural width so its contents do not reflow mid-transition. Same class (and
+  // therefore the same reduced-motion opt-out) as the right-hand panel shell.
   // `display: flex` here is what lets <aside> stretch to the full height —
   // without it the aside is a block child and only grows to its content,
   // leaving the sidebar colour cut off part-way down the screen.
@@ -78,7 +79,7 @@ export default function App() {
 
   return (
     <div style={S.app}>
-      <div style={{ ...S.sidebarWrap, ...(sidebarCollapsed ? S.sidebarWrapCollapsed : {}) }}>
+      <div className="panel-anim" style={{ ...S.sidebarWrap, ...(sidebarCollapsed ? S.sidebarWrapCollapsed : {}) }}>
         <Sidebar
           sessions={sessions}
           activeId={activeId}

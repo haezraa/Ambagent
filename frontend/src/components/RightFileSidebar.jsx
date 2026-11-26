@@ -12,6 +12,8 @@
  *   openFileRequest  { path, at } pushed in by clicking a path in the timeline
  *   onMention        inserts `@path` into the chat input
  *   onClose          hides the panel (the header toggle keeps the state)
+ *   isOpen           false slides the shell shut (it stays mounted, so the
+ *                    width transition runs in both directions)
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -19,9 +21,24 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { ancestorDirs, baseFolderName, flattenTree, formatSize, languageForPath } from '../utils/fileTree.js';
 
+const PANEL_WIDTH = 360;
+
+// Open/close motion — same duration + curve as the left sidebar wrapper in
+// App.jsx (`sidebarWrap`), so both panels feel identical. `visibility` rides
+// along so the panel leaves the tab order only once the slide finishes.
+const PANEL_MOTION = 'width 0.22s ease, opacity 0.22s ease, visibility 0.22s ease';
+
 const S = {
+  // Outer shell: the only element whose width animates. The `panel` inside
+  // keeps its fixed width, so the tree and the code viewer never squish or
+  // re-wrap mid-transition.
+  shell: {
+    width: `${PANEL_WIDTH}px`, height: '100%', flexShrink: 0, display: 'flex',
+    overflow: 'hidden', opacity: 1, visibility: 'visible', transition: PANEL_MOTION,
+  },
+  shellClosed: { width: '0px', opacity: 0, visibility: 'hidden', pointerEvents: 'none' },
   panel: {
-    width: '360px', flexShrink: 0, display: 'flex', flexDirection: 'column', minHeight: 0,
+    width: `${PANEL_WIDTH}px`, flexShrink: 0, display: 'flex', flexDirection: 'column', minHeight: 0,
     background: 'var(--bg-card, #1c1c1f)', borderLeft: '1px solid var(--border, rgba(255,255,255,0.08))',
     color: 'var(--text-primary, #e4e4e7)', fontSize: '13px',
   },
@@ -111,7 +128,7 @@ const CloseGlyph = () => (
 );
 
 export default function RightFileSidebar({
-  sessionId, projectPath, refreshKey = 0, openFileRequest = null, onMention, onClose,
+  sessionId, projectPath, refreshKey = 0, openFileRequest = null, onMention, onClose, isOpen = true,
 }) {
   const [dirs, setDirs] = useState({});
   const [expanded, setExpanded] = useState(() => new Set());
@@ -175,22 +192,23 @@ export default function RightFileSidebar({
   // Mount, expanding a folder, pressing Refresh and every agent write all land
   // here: reload the levels we show, plus the file currently on screen.
   useEffect(() => {
+    if (!isOpen) return undefined;        // mounted but hidden: no requests
     let cancelled = false;
     Promise.all(['', ...expanded].map(loadDir))
       .then(() => { if (!cancelled) setError(''); })
       .catch((err) => { if (!cancelled) setError(err.message); });
     if (openPathRef.current) openFile(openPathRef.current);
     return () => { cancelled = true; };
-  }, [loadDir, openFile, refreshKey, expanded, tick]);
+  }, [isOpen, loadDir, openFile, refreshKey, expanded, tick]);
 
   // A blue path in the timeline was clicked: reveal its folders and load it.
   const requestedPath = openFileRequest?.path;
   const requestedAt = openFileRequest?.at;
   useEffect(() => {
-    if (!requestedPath) return;
+    if (!isOpen || !requestedPath) return;
     setExpanded((prev) => new Set([...prev, ...ancestorDirs(requestedPath)]));
     openFile(requestedPath);
-  }, [requestedPath, requestedAt, openFile]);
+  }, [isOpen, requestedPath, requestedAt, openFile]);
 
   const toggleDir = (dirPath) => {
     setExpanded((prev) => {
@@ -216,97 +234,104 @@ export default function RightFileSidebar({
   const sizeLabel = file ? formatSize(file.size) : '';
 
   return (
-    <aside style={S.panel} aria-label="Panel file">
-      <div style={S.head}>
-        <span style={S.title} title={rootPath}>{baseFolderName(rootPath) || 'Workspace'}</span>
-        <button type="button" style={S.iconBtn} title="Segarkan" aria-label="Segarkan" onClick={() => setTick((n) => n + 1)}>
-          <RefreshGlyph />
-        </button>
-        {onClose && (
-          <button type="button" style={S.iconBtn} title="Tutup panel file" aria-label="Tutup panel file" onClick={onClose}>
-            <CloseGlyph />
+    <aside
+      style={{ ...S.shell, ...(isOpen ? null : S.shellClosed) }}
+      className="panel-anim"
+      aria-label="Panel file"
+      aria-hidden={!isOpen}
+    >
+      <div style={S.panel}>
+        <div style={S.head}>
+          <span style={S.title} title={rootPath}>{baseFolderName(rootPath) || 'Workspace'}</span>
+          <button type="button" style={S.iconBtn} title="Segarkan" aria-label="Segarkan" onClick={() => setTick((n) => n + 1)}>
+            <RefreshGlyph />
           </button>
-        )}
-      </div>
+          {onClose && (
+            <button type="button" style={S.iconBtn} title="Tutup panel file" aria-label="Tutup panel file" onClick={onClose}>
+              <CloseGlyph />
+            </button>
+          )}
+        </div>
 
-      <input
-        style={S.filter}
-        value={filter}
-        onChange={(e) => setFilter(e.target.value)}
-        placeholder="Filter nama file…"
-        aria-label="Filter nama file"
-        spellCheck={false}
-      />
+        <input
+          style={S.filter}
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="Filter nama file…"
+          aria-label="Filter nama file"
+          spellCheck={false}
+        />
 
-      <div style={S.tree}>
-        {error && <div style={S.error}>{error}</div>}
-        {!error && rows.length === 0 && <div style={S.hint}>Folder kosong.</div>}
-        {rows.map((row) => (
-          <button
-            key={row.path}
-            type="button"
-            style={{ ...S.row, paddingLeft: `${8 + row.depth * 12}px`, ...(file?.path === row.path ? S.rowActive : null) }}
-            title={row.path}
-            onClick={() => (row.type === 'dir' ? toggleDir(row.path) : openFile(row.path))}
-          >
-            <span style={S.glyph}>{row.type === 'dir' ? <Chevron open={row.open} /> : <FileGlyph />}</span>
-            <span style={S.name}>{row.name}</span>
-          </button>
-        ))}
-      </div>
+        <div style={S.tree}>
+          {error && <div style={S.error}>{error}</div>}
+          {!error && rows.length === 0 && <div style={S.hint}>Folder kosong.</div>}
+          {rows.map((row) => (
+            <button
+              key={row.path}
+              type="button"
+              style={{ ...S.row, paddingLeft: `${8 + row.depth * 12}px`, ...(file?.path === row.path ? S.rowActive : null) }}
+              title={row.path}
+              onClick={() => (row.type === 'dir' ? toggleDir(row.path) : openFile(row.path))}
+            >
+              <span style={S.glyph}>{row.type === 'dir' ? <Chevron open={row.open} /> : <FileGlyph />}</span>
+              <span style={S.name}>{row.name}</span>
+            </button>
+          ))}
+        </div>
 
-      <div style={S.viewer}>
-        {file ? (
-          <>
-            <div style={S.viewerHead}>
-              <span style={S.viewerPath} title={file.path}>{file.path}</span>
-              {file.truncated && <span style={S.chip}>dipotong</span>}
-              {linesLabel && <span style={S.chip}>{linesLabel}</span>}
-              {sizeLabel && <span style={S.chip}>{sizeLabel}</span>}
-              <button
-                type="button"
-                style={{ ...S.actionBtn, opacity: file.isBinary ? 0.5 : 1 }}
-                title="Sisipkan @path ke kotak chat"
-                aria-label="@ Mention"
-                disabled={file.isBinary}
-                onClick={() => onMention?.(file.path)}
-              >
-                @ Mention
-              </button>
-              <button
-                type="button"
-                style={S.actionBtn}
-                title="Salin isi file"
-                aria-label={copied ? 'Tersalin' : 'Salin isi file'}
-                disabled={file.isBinary}
-                onClick={copyFile}
-              >
-                {copied ? 'Tersalin' : 'Salin'}
-              </button>
-            </div>
-
-            {file.isBinary ? (
-              <div style={S.hint}>File biner ({sizeLabel || '—'}) — isinya tidak ditampilkan.</div>
-            ) : file.content === '' ? (
-              <div style={S.hint}>File kosong.</div>
-            ) : (
-              <div style={S.code}>
-                <SyntaxHighlighter
-                  language={languageForPath(file.path)}
-                  style={vscDarkPlus}
-                  showLineNumbers
-                  wrapLongLines={false}
-                  customStyle={{ margin: 0, padding: '10px 12px 14px 0', background: 'transparent', fontSize: '11.5px' }}
-                  lineNumberStyle={{ color: '#52525b', minWidth: '2.6em', paddingRight: '10px' }}
+        <div style={S.viewer}>
+          {file ? (
+            <>
+              <div style={S.viewerHead}>
+                <span style={S.viewerPath} title={file.path}>{file.path}</span>
+                {file.truncated && <span style={S.chip}>dipotong</span>}
+                {linesLabel && <span style={S.chip}>{linesLabel}</span>}
+                {sizeLabel && <span style={S.chip}>{sizeLabel}</span>}
+                <button
+                  type="button"
+                  style={{ ...S.actionBtn, opacity: file.isBinary ? 0.5 : 1 }}
+                  title="Sisipkan @path ke kotak chat"
+                  aria-label="@ Mention"
+                  disabled={file.isBinary}
+                  onClick={() => onMention?.(file.path)}
                 >
-                  {file.content}
-                </SyntaxHighlighter>
+                  @ Mention
+                </button>
+                <button
+                  type="button"
+                  style={S.actionBtn}
+                  title="Salin isi file"
+                  aria-label={copied ? 'Tersalin' : 'Salin isi file'}
+                  disabled={file.isBinary}
+                  onClick={copyFile}
+                >
+                  {copied ? 'Tersalin' : 'Salin'}
+                </button>
               </div>
-            )}
-          </>
-        ) : (
-          <div style={S.hint}>{openLoading ? 'Memuat…' : 'Pilih file di pohon untuk melihat isinya.'}</div>
-        )}
+
+              {file.isBinary ? (
+                <div style={S.hint}>File biner ({sizeLabel || '—'}) — isinya tidak ditampilkan.</div>
+              ) : file.content === '' ? (
+                <div style={S.hint}>File kosong.</div>
+              ) : (
+                <div style={S.code}>
+                  <SyntaxHighlighter
+                    language={languageForPath(file.path)}
+                    style={vscDarkPlus}
+                    showLineNumbers
+                    wrapLongLines={false}
+                    customStyle={{ margin: 0, padding: '10px 12px 14px 0', background: 'transparent', fontSize: '11.5px' }}
+                    lineNumberStyle={{ color: '#52525b', minWidth: '2.6em', paddingRight: '10px' }}
+                  >
+                    {file.content}
+                  </SyntaxHighlighter>
+                </div>
+              )}
+            </>
+          ) : (
+            <div style={S.hint}>{openLoading ? 'Memuat…' : 'Pilih file di pohon untuk melihat isinya.'}</div>
+          )}
+        </div>
       </div>
     </aside>
   );

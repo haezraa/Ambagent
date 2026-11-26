@@ -134,6 +134,7 @@ const noop = () => {};
 
 export const html = {
   panel: renderToStaticMarkup(<RightFileSidebar sessionId="s1" projectPath={null} onClose={noop} onMention={noop} />),
+  panelClosed: renderToStaticMarkup(<RightFileSidebar sessionId="s1" isOpen={false} onClose={noop} onMention={noop} />),
   panelNoClose: renderToStaticMarkup(<RightFileSidebar sessionId="s1" />),
   timeline: renderToStaticMarkup(<AgentTimeline steps={trace} diffs={null} createdAt={Date.now()} answer="selesai" onOpenFile={noop} onRestored={noop} />),
   timelineInert: renderToStaticMarkup(<AgentTimeline steps={trace} diffs={null} createdAt={Date.now()} answer="selesai" />),
@@ -163,6 +164,40 @@ try {
   check('panel: empty tree placeholder', html.panel.includes('Folder kosong.'));
   check('panel: viewer waiting for a pick', html.panel.includes('Pilih file di pohon untuk melihat isinya.'));
   check('panel: no @ Mention until a file is open', !html.panel.includes('@ Mention'));
+
+  // ── open/close motion + closed-state accessibility ─────────────────────────
+  const src = (rel) => fs.readFileSync(path.join(FRONTEND, rel), 'utf8');
+  const appSrc = src('src/App.jsx');
+  const cssSrc = src('src/index.css');
+
+  check('panel: outer shell animates width/opacity (0.22s ease, as the left sidebar)',
+    html.panel.includes('transition:width 0.22s ease, opacity 0.22s ease')
+    && appSrc.includes("transition: 'width 0.22s ease, opacity 0.22s ease'"),
+    (html.panel.match(/transition:[^;"]*/) || [''])[0]);
+  const asideTag = (h) => (h.match(/<aside[^>]*>/) || [''])[0];
+  check('panel: shell is 360px, no shrink, clipped',
+    ['class="panel-anim"', 'width:360px', 'flex-shrink:0', 'overflow:hidden'].every((t) => asideTag(html.panel).includes(t)),
+    asideTag(html.panel).slice(0, 120));
+  check('panel: open shell is visible + exposed to AT',
+    /<aside[^>]*aria-hidden="false"/.test(html.panel) && html.panel.includes('visibility:visible'));
+  check('panel: closed shell collapses to 0 and fades out',
+    html.panelClosed.includes('width:0px') && html.panelClosed.includes('opacity:0'),
+    (html.panelClosed.match(/style="[^"]*"/) || [''])[0].slice(0, 90));
+  check('panel: closed shell leaves tab order + hit testing',
+    html.panelClosed.includes('aria-hidden="true"') && html.panelClosed.includes('visibility:hidden')
+    && html.panelClosed.includes('pointer-events:none'));
+  check('panel: stays mounted while closed (same body, no conditional render)',
+    html.panelClosed.includes('aria-label="Panel file"') && html.panelClosed.includes('placeholder="Filter nama file')
+    && html.panelClosed.includes('Folder kosong.'));
+  check('panel: inner content keeps its 360px width when closed (no squish)',
+    html.panelClosed.includes('width:360px')
+    && html.panelClosed.split('<aside')[1].includes('width:360px'));
+  check('panel: reduced motion honoured for both shells',
+    /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.panel-anim \{ transition: none !important; \}/.test(cssSrc)
+    && appSrc.includes('className="panel-anim"') && html.panel.includes('class="panel-anim"'));
+  check('panel: ChatWindow keeps it mounted and passes isOpen',
+    /isOpen=\{filePanelOpen\}/.test(src('src/components/ChatWindow.jsx'))
+    && !/\{filePanelOpen && \(\s*<RightFileSidebar/.test(src('src/components/ChatWindow.jsx')));
 
   check('timeline: read + write paths are buttons', paths(html.timeline).length === 2, `${paths(html.timeline).length} found`);
   check('timeline: path tooltip names the file', html.timeline.includes('title="Buka src/app.js di panel file"'));

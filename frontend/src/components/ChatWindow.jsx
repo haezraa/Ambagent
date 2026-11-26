@@ -440,17 +440,18 @@ export default function ChatWindow({
       )}
     </div>
 
-    {/* Right-hand File Explorer + Code Viewer */}
-    {filePanelOpen && (
-      <RightFileSidebar
-        sessionId={sessionId}
-        projectPath={effectiveProjectPath}
-        refreshKey={fileRefreshKey}
-        openFileRequest={openFileRequest}
-        onMention={mentionFile}
-        onClose={toggleFilePanel}
-      />
-    )}
+    {/* Right-hand File Explorer + Code Viewer — always mounted so the
+        open/close width transition runs in both directions; `isOpen` drives
+        the shell's width and its aria-hidden. */}
+    <RightFileSidebar
+      isOpen={filePanelOpen}
+      sessionId={sessionId}
+      projectPath={effectiveProjectPath}
+      refreshKey={fileRefreshKey}
+      openFileRequest={openFileRequest}
+      onMention={mentionFile}
+      onClose={toggleFilePanel}
+    />
     </div>
   );
 }
