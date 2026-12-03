@@ -20,7 +20,7 @@
  */
 
 import { compactToolResult } from '../src/utils/toolSummary.js';
-import { foldUiHistory } from '../src/db/queries.js';
+import { foldUiHistory, filterErrorRows } from '../src/db/queries.js';
 import { createTurnRecorder, stepsFromMeta, capDiff, MAX_DIFF_CHARS } from '../src/utils/turnTimeline.js';
 
 let failures = 0;
@@ -356,6 +356,86 @@ const editDiff = {
   const oneGiant = capDiff({ filePath: 'a.js', addedLines: 1, removedLines: 0, diffLines: [{ type: 'add', content: 'y'.repeat(50_000) }] });
   check('cap: single huge line clipped, not dropped', oneGiant.diffLines.length === 1 && oneGiant.diffLines[0].content.length < 50_000 && oneGiant.truncated === true);
   check('cap: null diff stays null', capDiff(null) === null && capDiff({ diffLines: [] }) === null);
+}
+
+// ── Text ordering: intro prose stays above the Write/Edit card ────────────────
+
+{
+  // Recorder: `text`/`delta` events become ordered timeline segments, merged.
+  const c = clock();
+  const rec = createTurnRecorder({ now: c.now });
+  rec.observe('text', { content: 'Baik, ' });
+  rec.observe('delta', { delta: 'saya akan buatkan file.' });
+  c.tick(500);
+  rec.observe('thinking', { content: 'menulis file' });
+  c.tick(1000);
+  rec.observe('tool_call', { tool: 'write_file', args: { path: 'a.js' } });
+  rec.observe('tool_result', { tool: 'write_file', result: { path: 'a.js', lineCount: 2 } });
+  c.tick(400);
+  rec.observe('token', { content: 'Selesai.' });   // the answer streams as tokens → not a segment
+
+  const tl = rec.meta().timeline;
+  check('recorder: consecutive text/delta merge into one segment', tl[0].type === 'text' && tl[0].text === 'Baik, saya akan buatkan file.', JSON.stringify(tl[0]));
+  check('recorder: text stays before the tool, token ignored', tl[1].type === 'thought' && tl[2].type === 'tool' && !tl.some((s) => s.type === 'token'));
+
+  const steps = stepsFromMeta({ timeline: tl });
+  check('replay: text re-emitted first, tool after it', steps[0].type === 'text' && steps[0].content === 'Baik, saya akan buatkan file.' && steps.findIndex((s) => s.tool === 'write_file') > 0);
+}
+
+{
+  // Full cycle: intermediate row carries the intro text (no meta) + tool call;
+  // the answer row carries the recorded timeline. After a reload the intro must
+  // be ONE text step above the Write, not a second bubble, not duplicated.
+  const writeResult = { success: true, path: 'a.js', lineCount: 2, diff: { filePath: 'a.js', addedLines: 2, removedLines: 0, diffLines: [{ type: 'add', content: 'x' }], snapshotId: 'snap-w' } };
+  const meta = {
+    timeline: [
+      { type: 'text', text: 'Baik, saya akan buatkan file.', at: 1 },
+      { type: 'thought', text: 'menulis file', at: 2, durationMs: 1000 },
+      { type: 'tool', tool: 'write_file', args: { path: 'a.js' }, at: 3, result: { path: 'a.js', lineCount: 2, snapshotId: 'snap-w' }, error: null, status: 'done' },
+    ],
+  };
+  const rows = [
+    row(1, 'user', 'buat file', { role: 'user', content: 'buat file' }),
+    row(2, 'assistant', 'Baik, saya akan buatkan file.', { role: 'assistant', content: 'Baik, saya akan buatkan file.', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'write_file', arguments: '{"path":"a.js"}' } }] }),
+    row(3, 'tool', JSON.stringify(writeResult), { role: 'tool', tool_call_id: 'c1', content: JSON.stringify(writeResult) }),
+    row(4, 'assistant', 'Selesai.', { role: 'assistant', content: 'Selesai.' }, JSON.stringify(meta)),
+  ];
+  const out = foldUiHistory(rows);
+  check('cycle: intro row is not its own bubble', out.length === 2 && out[1].role === 'assistant', `${out.length} bubbles`);
+
+  const steps = out[1].steps || [];
+  const textIdx = steps.findIndex((s) => s.type === 'text');
+  const writeIdx = steps.findIndex((s) => s.tool === 'write_file');
+  check('cycle: intro text sits above the Write', textIdx === 0 && writeIdx > textIdx);
+  check('cycle: intro text appears exactly once', steps.filter((s) => s.type === 'text').length === 1);
+  check('cycle: closing answer is the bubble body, not a duplicate step', out[1].content === 'Selesai.' && !steps.some((s) => s.type === 'text' && s.content === 'Selesai.'));
+  check('cycle: Write keeps its diff after the fold', steps[writeIdx]?.result?.diff?.snapshotId === 'snap-w');
+}
+
+// ── Error rows: surface after reload, hidden from the LLM context ─────────────
+
+{
+  const errMeta = { isError: true, timeline: [{ type: 'thought', text: 'reasoning then failure', at: 1, durationMs: 3000 }] };
+  const rows = [
+    row(1, 'user', 'halo', { role: 'user', content: 'halo' }),
+    row(2, 'assistant', 'Request too large', { role: 'assistant', content: 'Request too large' }, JSON.stringify(errMeta)),
+  ];
+  const out = foldUiHistory(rows);
+  check('error: red bubble survives reload (meta.isError)', out[1].isError === true && out[1].content === 'Request too large');
+  check('error: the Thought block that streamed before the failure is kept', out[1].steps?.length === 1 && out[1].steps[0].type === 'thinking');
+}
+
+{
+  const rows = [
+    { raw_message: JSON.stringify({ role: 'user', content: 'hi' }), meta: null },
+    { raw_message: JSON.stringify({ role: 'assistant', content: 'boom' }), meta: JSON.stringify({ isError: true, timeline: [] }) },
+    { raw_message: JSON.stringify({ role: 'assistant', content: 'legacy boom', isError: true }), meta: null },
+    { raw_message: JSON.stringify({ role: 'assistant', content: 'ok' }), meta: null },
+  ];
+  const kept = filterErrorRows(rows);
+  check('llm history: meta.isError row excluded from the prompt', kept.length === 2);
+  check('llm history: legacy raw_message.isError also excluded', kept.every((r) => !JSON.parse(r.raw_message).isError));
+  check('llm history: ordinary rows survive', kept[0].raw_message.includes('hi') && kept[1].raw_message.includes('"ok"'));
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`);

@@ -192,7 +192,7 @@ function buildContentWithImages(message) {
   return { content: parts, hasImage: true };
 }
 
-function buildPayload({ model, messages, tools }) {
+function buildPayload({ model, messages, tools, maxTokens }) {
   let hadImages = false;
 
   const normalizedMessages = messages.map((message) => {
@@ -221,6 +221,11 @@ function buildPayload({ model, messages, tools }) {
     payload.tool_choice = 'auto';
   }
 
+  // Cap the output tokens so a strict free-tier model (e.g. Groq) does not
+  // reject the request for exceeding its per-response limit.
+  const cap = Number(maxTokens);
+  if (Number.isInteger(cap) && cap > 0) payload.max_tokens = cap;
+
   return { payload, hadImages };
 }
 
@@ -242,7 +247,7 @@ function buildHeaders(config) {
  * @param {string}  [options.model]    - Model override.
  * @returns {Promise<{ role: string, content: string, tool_calls?: Array }>}
  */
-export async function callLLM({ messages, tools = [], provider, model, stream = false, signal }) {
+export async function callLLM({ messages, tools = [], provider, model, stream = false, signal, maxTokens }) {
   const config = resolveRequestConfig({ providerId: provider, model });
   if (!config.ok) {
     const err = new Error(config.error);
@@ -251,7 +256,7 @@ export async function callLLM({ messages, tools = [], provider, model, stream = 
     throw err;
   }
 
-  const { payload, hadImages } = buildPayload({ model: config.model, messages, tools });
+  const { payload, hadImages } = buildPayload({ model: config.model, messages, tools, maxTokens });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 

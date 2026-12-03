@@ -271,6 +271,21 @@ export async function closeOpencodeServers() {
   servers.clear();
 }
 
+/**
+ * Drop the cached runtime config so the next turn picks up fresh settings.
+ *
+ * An OpenCode server bakes the active provider/model into `OPENCODE_CONFIG_CONTENT`
+ * at spawn time (see `buildServerConfig`), so after the user saves a new
+ * provider/model the old server would keep answering with the previous one.
+ * Closing it forces `ensureServer` to respawn with the newly saved config.
+ */
+export async function invalidateOpencodeConfig() {
+  const count = servers.size;
+  await closeOpencodeServers();
+  if (count > 0) console.log(`[OpencodeBridge] Runtime config invalidated — ${count} server ditutup, akan dibuat ulang dengan konfigurasi terbaru.`);
+  return count;
+}
+
 // ── Event pump: one subscription per server, fanned out per session ──────────
 
 function startEventPump(server) {
@@ -312,7 +327,7 @@ function eventSessionId(event) {
 export async function runOpencodeTurn({
   message, images = [], projectRoot, emit, waitForApproval,
   approvalMode = 'manual', signal, sessionId,
-  maxToolSteps, globalSystemPrompt = '',
+  maxToolSteps, globalSystemPrompt = '', maxTokens,
 }) {
   const root = path.resolve(projectRoot);
   let server;
@@ -342,7 +357,7 @@ export async function runOpencodeTurn({
     throw err;
   }
 
-  const turn = createTurn({ server, opencodeSessionId, emit, waitForApproval, approvalMode, maxToolSteps });
+  const turn = createTurn({ server, opencodeSessionId, emit, waitForApproval, approvalMode, maxToolSteps, maxTokens });
   server.turns.set(opencodeSessionId, turn);
 
   try {
@@ -427,7 +442,7 @@ function buildPrompt({ message, images, rules = null, globalPrompt = null }) {
   return parts;
 }
 
-function createTurn({ server, opencodeSessionId, emit, waitForApproval, approvalMode, maxToolSteps }) {
+function createTurn({ server, opencodeSessionId, emit, waitForApproval, approvalMode, maxToolSteps, maxTokens }) {
   let resolveDone;
   const turn = {
     server,
@@ -437,6 +452,12 @@ function createTurn({ server, opencodeSessionId, emit, waitForApproval, approval
     approvalMode,
     /** Batas langkah tool dari Pengaturan aplikasi (null = tanpa batas khusus). */
     maxToolSteps     : Number.isInteger(maxToolSteps) && maxToolSteps > 0 ? maxToolSteps : null,
+    /**
+     * Batas output token dari Pengaturan aplikasi. Diteruskan ke runtime turn
+     * agar model free-tier ketat (mis. Groq) menerima batas yang sama seperti
+     * engine native; null = biarkan default provider.
+     */
+    maxTokens        : Number.isInteger(maxTokens) && maxTokens > 0 ? maxTokens : null,
     text             : '',
     toolCalls        : [],
     toolResults      : [],

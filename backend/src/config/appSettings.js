@@ -24,11 +24,16 @@ export const CODE_FONT_SIZES    = ['compact', 'normal', 'large'];
 export const MAX_GLOBAL_PROMPT_CHARS = 4000;
 export const MIN_TOOL_STEPS = 5;
 export const MAX_TOOL_STEPS = 100;
+// Batas token keluaran (output) per respons. Model free-tier ketat (mis. Groq)
+// sering menolak permintaan dengan batas yang terlalu tinggi.
+export const MIN_MAX_TOKENS = 256;
+export const MAX_MAX_TOKENS = 32768;
 
 export const DEFAULT_APP_SETTINGS = {
   engineMode: 'auto',
   defaultApprovalMode: 'smart',
   maxToolSteps: 25,
+  maxTokens: 4096,
   globalSystemPrompt: '',
   snapshotRetentionDays: 7,
   uiPrefs: { autoExpandThought: false, autoExpandBash: true, codeFontSize: 'normal' },
@@ -41,12 +46,15 @@ function sanitize(raw) {
   const ui  = (src.uiPrefs && typeof src.uiPrefs === 'object') ? src.uiPrefs : {};
   const steps = Number(src.maxToolSteps);
   const retention = Number(src.snapshotRetentionDays);
+  const tokens = Number(src.maxTokens);
   return {
     engineMode: ENGINE_MODES.includes(src.engineMode) ? src.engineMode : DEFAULT_APP_SETTINGS.engineMode,
     defaultApprovalMode: APPROVAL_DEFAULTS.includes(src.defaultApprovalMode)
       ? src.defaultApprovalMode : DEFAULT_APP_SETTINGS.defaultApprovalMode,
     maxToolSteps: Number.isInteger(steps) && steps >= MIN_TOOL_STEPS && steps <= MAX_TOOL_STEPS
       ? steps : DEFAULT_APP_SETTINGS.maxToolSteps,
+    maxTokens: Number.isInteger(tokens) && tokens >= MIN_MAX_TOKENS && tokens <= MAX_MAX_TOKENS
+      ? tokens : DEFAULT_APP_SETTINGS.maxTokens,
     globalSystemPrompt: typeof src.globalSystemPrompt === 'string'
       ? src.globalSystemPrompt.slice(0, MAX_GLOBAL_PROMPT_CHARS) : '',
     snapshotRetentionDays: RETENTION_CHOICES.includes(retention) ? retention : DEFAULT_APP_SETTINGS.snapshotRetentionDays,
@@ -99,6 +107,13 @@ export function saveAppSettings(patch) {
       throw new Error(`maxToolSteps harus bilangan bulat ${MIN_TOOL_STEPS}–${MAX_TOOL_STEPS}.`);
     }
     next.maxToolSteps = n;
+  }
+  if (patch.maxTokens !== undefined) {
+    const n = Number(patch.maxTokens);
+    if (!Number.isInteger(n) || n < MIN_MAX_TOKENS || n > MAX_MAX_TOKENS) {
+      throw new Error(`maxTokens harus bilangan bulat ${MIN_MAX_TOKENS}–${MAX_MAX_TOKENS}.`);
+    }
+    next.maxTokens = n;
   }
   if (patch.globalSystemPrompt !== undefined) {
     if (typeof patch.globalSystemPrompt !== 'string') {

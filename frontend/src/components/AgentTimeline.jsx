@@ -67,6 +67,11 @@ const S = {
     borderRadius: '8px', color: 'var(--text-muted)', fontSize: '12.5px', lineHeight: 1.6,
     whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: '320px', overflow: 'auto',
   },
+  // Assistant prose interleaved with the tool cards (intro before a Write).
+  textBody: {
+    color: 'var(--text-primary)', fontSize: '14px', lineHeight: 1.65,
+    whiteSpace: 'pre-wrap', wordBreak: 'break-word', minWidth: 0,
+  },
 
   term: {
     position: 'relative', marginTop: '7px', padding: '8px 10px', background: '#18181b',
@@ -100,7 +105,7 @@ const formatTime = (ts) => {
 const dotFor = (node, streaming) => {
   if (node.status === 'error') return DOT.error;
   if (node.status === 'running') return streaming ? DOT.running : DOT.done;
-  if (node.kind === 'thought') return DOT.muted;
+  if (node.kind === 'thought' || node.kind === 'text') return DOT.muted;
   return DOT.done;
 };
 
@@ -202,6 +207,17 @@ function Node({ node, streaming, first, last, onOpenFile, onRestored, uiPrefs = 
           Thought{node.seconds ? ` for ${node.seconds}s` : ''}
         </button>
         {open && <div style={S.thoughtBody}>{node.text || '(kosong)'}</div>}
+      </Row>
+    );
+  }
+
+  if (node.kind === 'text') {
+    // Assistant prose that streamed before / between tool calls: shown inline,
+    // in order, so the sentence intro sits right above the Write/Edit card it
+    // introduces instead of dropping to the bottom of the turn.
+    return (
+      <Row {...row} color={DOT.muted} pulse={false}>
+        <div style={S.textBody}>{node.text || '\u00a0'}</div>
       </Row>
     );
   }

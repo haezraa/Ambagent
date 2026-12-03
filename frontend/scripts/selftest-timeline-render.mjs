@@ -184,6 +184,29 @@ export const reloadedHtml = renderToStaticMarkup(
     }}
   />
 );
+
+// ── Intro prose before the Write: stays above it after F5 ───────────────────
+// The bug: the "Baik, saya akan buatkan..." sentence that streamed before the
+// Write used to reload as the closing answer (bottom) or as a second bubble.
+// Recorded as a text segment it must render once, above the Write card.
+const rec3 = createTurnRecorder({ now: () => 2000 });
+rec3.observe('text', { content: 'Baik, saya akan buatkan file.' });
+rec3.observe('thinking', { content: 'menulis' });
+rec3.observe('tool_call', { tool: 'write_file', args: { path: 'src/note.txt' } });
+rec3.observe('tool_result', { tool: 'write_file', result: { success: true, path: 'src/note.txt', lineCount: 4, diff: writeDiff } });
+const introRows = [
+  { id: 1, role: 'user', content: 'buat file', raw_message: JSON.stringify({ role: 'user', content: 'buat file' }), meta: null, created_at: 'x' },
+  { id: 2, role: 'assistant', content: 'Baik, saya akan buatkan file.', raw_message: JSON.stringify({ role: 'assistant', content: 'Baik, saya akan buatkan file.', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'write_file', arguments: '{"path":"src/note.txt"}' } }] }), meta: null, created_at: 'x' },
+  { id: 3, role: 'tool', content: JSON.stringify({ success: true, path: 'src/note.txt', lineCount: 4, diff: writeDiff }), raw_message: JSON.stringify({ role: 'tool', tool_call_id: 'c1' }), meta: null, created_at: 'x' },
+  { id: 4, role: 'assistant', content: 'Selesai.', raw_message: JSON.stringify({ role: 'assistant', content: 'Selesai.' }), meta: JSON.stringify(rec3.meta()), created_at: 'x' },
+];
+const introBubble = foldUiHistory(introRows)[1];
+export const introHtml = renderToStaticMarkup(
+  <MessageBubble
+    message={{ id: 'db-9', role: 'assistant', content: introBubble.content, status: 'complete', toolTrace: introBubble.steps, diffs: introBubble.diffs ?? [], createdAt: new Date(2026, 10, 20, 19, 4).getTime() }}
+  />
+);
+export const introIdx = { text: introHtml.indexOf('Baik, saya akan buatkan file.'), write: introHtml.indexOf('>Write<') };
 `);
 
 try {
@@ -200,7 +223,7 @@ try {
 
   const { createRequire } = await import('node:module');
   const requireFromScripts = createRequire(pathToFileURL(outfile).href);
-  const { html, reloadedHtml, liveNodes, replayNodes, replayed, writeEditClosed, writeEditOpen, writeEditNodes } = requireFromScripts(outfile);
+  const { html, reloadedHtml, liveNodes, replayNodes, replayed, writeEditClosed, writeEditOpen, writeEditNodes, introHtml, introIdx } = requireFromScripts(outfile);
 
   check('Bash row with command summary', html.includes('Bash') && html.includes('npm test'));
   check('Bash box: IN / OUT labels', html.includes('>IN<') && html.includes('>OUT<'));
@@ -231,6 +254,11 @@ try {
   check('reloaded bubble: timestamp kept', /0?7:04\s?PM/.test(reloadedHtml));
   check('reloaded bubble: answer text kept', reloadedHtml.includes('Ringkasan akhir'));
   check('reloaded bubble: vertical connector drawn', reloadedHtml.includes('width:1px') && reloadedHtml.includes('border-radius:50%'));
+
+  // ── Intro prose stays above the Write after F5 ────────────────────────────
+  check('intro: text node rendered before the Write card', introIdx.text !== -1 && introIdx.write !== -1 && introIdx.text < introIdx.write, JSON.stringify(introIdx));
+  check('intro: sentence rendered exactly once (no duplicate at the bottom)', (introHtml.match(/Baik, saya akan buatkan file\./g) || []).length === 1);
+  check('intro: closing answer still drawn', introHtml.includes('Selesai.'));
 
   // ── Write / Edit: badge + diff body after F5 ──────────────────────────────
   check('replay: write node keeps lineCount for the badge', writeEditNodes.some((n) => n.kind === 'write' && n.label === 'Write'));

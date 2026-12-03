@@ -155,7 +155,7 @@ function hardInterceptToolCalls(content) {
  *                                          payload rides on the answer row so a reload rebuilds the
  *                                          same thought blocks, tool steps and timestamp.
  */
-export async function runAgentLoop({ message, images = [], projectRoot, emit, waitForApproval, history = [], sessionId = null, provider, model, signal, approvalMode = 'manual', maxToolSteps, globalSystemPrompt = '', timeline = null }) {
+export async function runAgentLoop({ message, images = [], projectRoot, emit, waitForApproval, history = [], sessionId = null, provider, model, signal, approvalMode = 'manual', maxToolSteps, globalSystemPrompt = '', maxTokens, timeline = null }) {
   const mode = resolveApprovalMode(approvalMode);
   // Batas langkah tool dari Pengaturan aplikasi (5–100); fallback env/legacy.
   const maxIterations = Number.isInteger(maxToolSteps) && maxToolSteps > 0 ? maxToolSteps : MAX_ITERATIONS;
@@ -195,6 +195,10 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
   };
 
   const turnMeta = () => (timeline ? timeline.meta() : null);
+  // A failed turn: mark the row UI-only (`isError`) and keep whatever timeline
+  // already streamed (the `Thought for Xs` block before the failure), so the
+  // red bubble and its timeline survive a reload.
+  const errorMeta = () => ({ isError: true, timeline: timeline?.meta()?.timeline || [] });
 
   // Tools whose effect must be undoable from the diff card.
   const SNAPSHOT_TOOLS = new Set(['write_file', 'edit_file', 'delete_file']);
@@ -249,15 +253,15 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
 
     let assistantMessage;
     try {
-      assistantMessage = await callLLM({ messages, tools: allToolDefinitions, provider, model, signal });
+      assistantMessage = await callLLM({ messages, tools: allToolDefinitions, provider, model, signal, maxTokens });
     } catch (err) {
       if (signal?.aborted || err.code === 'aborted' || err.name === 'AbortError') {
         console.log('[AgentLoop] LLM call aborted by client.');
         return;
       }
       const errorText = `LLM call failed: ${err.message}`;
-      // Persist as a UI-only error bubble (filtered out of getHistory).
-      persist({ role: 'assistant', content: errorText, isError: true }, turnMeta());
+      // Persist as a UI-only error bubble (filtered out of getHistory via meta.isError).
+      persist({ role: 'assistant', content: errorText }, errorMeta());
       emit('error', { message: errorText });
       return;
     }
@@ -284,6 +288,15 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
     if (assistantMessage.tool_calls && assistantMessage.tool_calls.length > 0) {
       // Persist the assistant message WITH tool_calls so next turn has full context
       persist(assistantMsg);
+
+      // Assistant prose that precedes the tool calls ("Baik, saya akan
+      // buatkan...") is streamed as its own `text` step so it renders in
+      // chronological order — above the Write/Edit card it introduces — and the
+      // recorded timeline replays it there after a reload instead of dropping
+      // it to the bottom of the turn as the closing answer. (The final answer
+      // still streams as `token`, so the two never overlap.)
+      const intro = typeof assistantMessage.content === 'string' ? assistantMessage.content.trim() : '';
+      if (intro) emit('text', { content: intro });
 
       for (const toolCall of assistantMessage.tool_calls) {
         const toolName = toolCall.function?.name;

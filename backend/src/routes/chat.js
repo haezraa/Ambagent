@@ -350,6 +350,7 @@ chatRouter.post('/chat', async (req, res) => {
     signal  : abortController.signal,
     approvalMode,
     maxToolSteps: appSettings.maxToolSteps,
+    maxTokens: appSettings.maxTokens,
     globalSystemPrompt: appSettings.globalSystemPrompt,
     timeline, // persisting the turn's timeline rides on the answer row
   });
@@ -392,6 +393,7 @@ chatRouter.post('/chat', async (req, res) => {
           signal: abortController.signal,
           approvalMode,
           maxToolSteps: appSettings.maxToolSteps,
+          maxTokens: appSettings.maxTokens,
           globalSystemPrompt: appSettings.globalSystemPrompt,
         });
         await persistOpencodeTurn(sessionId, out, emit, timeline.meta());
@@ -417,9 +419,16 @@ chatRouter.post('/chat', async (req, res) => {
     }
     console.error('[Chat] Agent loop error:', err);
     const errorText = err.message || 'An unexpected error occurred.';
-    // Persist so the error survives Ctrl+R instead of leaving the turn unanswered.
+    // Persist so the error survives Ctrl+R instead of leaving the turn
+    // unanswered. `meta.isError` marks the row UI-only (getHistory drops it) and
+    // the recorded timeline keeps the `Thought for Xs` block that streamed
+    // before the failure, plus the Retry affordance the bubble draws.
     try {
-      const errorId = await saveRawMessage(sessionId, { role: 'assistant', content: errorText, isError: true }, timeline.meta());
+      const errorId = await saveRawMessage(
+        sessionId,
+        { role: 'assistant', content: errorText },
+        { isError: true, timeline: timeline.meta()?.timeline || [] },
+      );
       if (errorId) emit('message_saved', { role: 'assistant', messageId: errorId });
     } catch (dbErr) {
       console.warn('[Chat] Could not save error message to DB:', dbErr.message);

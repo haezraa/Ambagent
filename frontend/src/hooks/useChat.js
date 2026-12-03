@@ -232,6 +232,26 @@ export function useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode
               }));
               break;
 
+            case 'text':
+            case 'delta': {
+              // Assistant prose streamed before / between tool calls: kept in
+              // toolTrace in order so it renders above the Write/Edit card it
+              // introduces, matching what `getUiHistory` replays after a reload.
+              const chunk = data.content ?? data.text ?? data.delta ?? '';
+              if (!chunk) break;
+              updateMessage(msgId, (msg) => {
+                const trace = msg.toolTrace;
+                const last = trace[trace.length - 1];
+                return {
+                  ...msg,
+                  toolTrace: last?.type === 'text'
+                    ? [...trace.slice(0, -1), { ...last, content: last.content + chunk }]
+                    : [...trace, { type: 'text', content: chunk, at: Date.now() }],
+                };
+              });
+              break;
+            }
+
             case 'tool_result':
               updateMessage(msgId, (msg) => {
                 const fileDiff = data.result?.diff;

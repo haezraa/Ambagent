@@ -33,6 +33,8 @@ process.on('exit', () => { try { fs.rmSync(tmp, { recursive: true, force: true }
 
 // Isolate the settings file BEFORE the config module loads.
 process.env.APP_SETTINGS_FILE = path.join(tmp, 'app-settings.json');
+// Same for the LLM settings so POST /settings/llm never touches real keys.
+process.env.LLM_SETTINGS_FILE = path.join(tmp, 'llm-settings.json');
 
 const {
   getAppSettings, saveAppSettings, resetAppSettingsCache, DEFAULT_APP_SETTINGS,
@@ -48,15 +50,16 @@ const { getSnapshotStats, cleanupSnapshots } = await import('../src/utils/snapsh
   check('defaults: engineMode auto', d.engineMode === 'auto');
   check('defaults: approval smart', d.defaultApprovalMode === 'smart');
   check('defaults: maxToolSteps 25', d.maxToolSteps === 25);
+  check('defaults: maxTokens 4096', d.maxTokens === 4096);
   check('defaults: retention 7', d.snapshotRetentionDays === 7);
   check('defaults: uiPrefs', d.uiPrefs.autoExpandThought === false && d.uiPrefs.autoExpandBash === true && d.uiPrefs.codeFontSize === 'normal');
 
-  const saved = saveAppSettings({ maxToolSteps: 40, uiPrefs: { codeFontSize: 'large' } });
-  check('patch: partial merge keeps other fields', saved.maxToolSteps === 40 && saved.engineMode === 'auto' && saved.uiPrefs.autoExpandBash === true && saved.uiPrefs.codeFontSize === 'large');
+  const saved = saveAppSettings({ maxToolSteps: 40, maxTokens: 1024, uiPrefs: { codeFontSize: 'large' } });
+  check('patch: partial merge keeps other fields', saved.maxToolSteps === 40 && saved.maxTokens === 1024 && saved.engineMode === 'auto' && saved.uiPrefs.autoExpandBash === true && saved.uiPrefs.codeFontSize === 'large');
 
   resetAppSettingsCache();
   const reloaded = getAppSettings();
-  check('persistence: survives cache reset (disk round-trip)', reloaded.maxToolSteps === 40 && reloaded.uiPrefs.codeFontSize === 'large');
+  check('persistence: survives cache reset (disk round-trip)', reloaded.maxToolSteps === 40 && reloaded.maxTokens === 1024 && reloaded.uiPrefs.codeFontSize === 'large');
 
   const bad = [
     [{ engineMode: 'turbo' }, 'engineMode'],
@@ -64,6 +67,9 @@ const { getSnapshotStats, cleanupSnapshots } = await import('../src/utils/snapsh
     [{ maxToolSteps: 4 }, 'steps low'],
     [{ maxToolSteps: 101 }, 'steps high'],
     [{ maxToolSteps: 12.5 }, 'steps float'],
+    [{ maxTokens: 255 }, 'tokens low'],
+    [{ maxTokens: 32769 }, 'tokens high'],
+    [{ maxTokens: 800.5 }, 'tokens float'],
     [{ snapshotRetentionDays: 10 }, 'retention'],
     [{ globalSystemPrompt: 'x'.repeat(4001) }, 'prompt too long'],
     [{ uiPrefs: { codeFontSize: 'huge' } }, 'font size'],
@@ -205,6 +211,23 @@ const { getSnapshotStats, cleanupSnapshots } = await import('../src/utils/snapsh
   const badPost = await j('POST', '/api/settings/app', { maxToolSteps: 999 });
   check('POST /settings/app: invalid → 400', badPost.status === 400 && typeof badPost.body.error === 'string');
   await j('POST', '/api/settings/app', { engineMode: 'auto', maxToolSteps: 25 });
+
+  const tokPost = await j('POST', '/api/settings/app', { maxTokens: 800 });
+  check('POST /settings/app: maxTokens persisted', tokPost.status === 200 && tokPost.body.maxTokens === 800, JSON.stringify(tokPost.body.maxTokens));
+  const badTok = await j('POST', '/api/settings/app', { maxTokens: 100000 });
+  check('POST /settings/app: maxTokens out of range → 400', badTok.status === 400);
+  await j('POST', '/api/settings/app', { maxTokens: 4096 });
+
+  // Provider switch: the route persists the new active provider AND drops the
+  // cached OpenCode runtime config so the very next turn uses it (no stale
+  // provider/model left behind in the spawned server).
+  const { getActiveConfig, getProviders } = await import('../src/config/llmConfig.js');
+  const { invalidateOpencodeConfig } = await import('../src/agent/opencodeBridge.js');
+  const someProvider = getProviders()[0].id;
+  const switched = await j('POST', '/api/settings/llm', { activeProvider: someProvider });
+  check('POST /settings/llm: active provider updated', switched.status === 200 && switched.body.activeProvider === someProvider, JSON.stringify(switched.body));
+  check('POST /settings/llm: getActiveConfig reflects the new provider', getActiveConfig().providerId === someProvider);
+  check('bridge: invalidateOpencodeConfig is exported and no-op without a server', typeof invalidateOpencodeConfig === 'function' && (await invalidateOpencodeConfig()) === 0);
 
   const ws = path.join(tmp, 'ws-http');
   fs.mkdirSync(ws, { recursive: true });

@@ -26,6 +26,7 @@ const appSettings = {
   engineMode: 'auto',
   defaultApprovalMode: 'smart',
   maxToolSteps: 25,
+  maxTokens: 4096,
   globalSystemPrompt: '',
   snapshotRetentionDays: 7,
   uiPrefs: { autoExpandThought: false, autoExpandBash: true, codeFontSize: 'normal' },
@@ -222,6 +223,9 @@ try {
   check('agent: engine trigger shows the active option', a.includes('Auto — OpenCode + Native Fallback'));
   check('agent: approval trigger shows the active option', a.includes('Smart — hanya aksi berisiko yang butuh persetujuan'));
   check('agent: maxToolSteps slider 5–100', a.includes('type="range"') && a.includes('min="5"') && a.includes('max="100"'));
+  check('agent: maxTokens slider 256–32768', a.includes('min="256"') && a.includes('max="32768"'));
+  check('agent: maxTokens label shows active value', a.includes('Max Output Tokens (maxTokens): 4096'));
+  check('agent: maxTokens free-tier hint mentions Groq + 800–1024', a.includes('Groq') && /800[\u2013-]1024/.test(a));
   check('agent: global prompt + counter', a.includes('Global System Prompt') && a.includes('0 / 4000') && /[mM]ax[lL]ength="4000"/.test(a));
   check('agent: save button', a.includes('Simpan Pengaturan'));
 

@@ -14,6 +14,7 @@ import express from 'express';
 import path from 'path';
 import { getPublicSettings, saveSettings, getProvider } from '../config/llmConfig.js';
 import { testConnection, listProviderModels } from '../agent/llmClient.js';
+import { invalidateOpencodeConfig } from '../agent/opencodeBridge.js';
 import { getAppSettings, saveAppSettings } from '../config/appSettings.js';
 import { readProjectRulesFile, writeProjectRulesFile } from '../utils/projectRules.js';
 import { getSnapshotStats, cleanupSnapshots } from '../utils/snapshots.js';
@@ -34,7 +35,7 @@ settingsRouter.get('/settings/llm', (_req, res) => {
 
 // ── POST /api/settings/llm ────────────────────────────────────────────────────
 
-settingsRouter.post('/settings/llm', (req, res) => {
+settingsRouter.post('/settings/llm', async (req, res) => {
   const { activeProvider, activeModel, apiKeys, baseUrls } = req.body ?? {};
 
   if (activeProvider !== undefined && activeProvider !== null && typeof activeProvider !== 'string') {
@@ -56,6 +57,16 @@ settingsRouter.post('/settings/llm', (req, res) => {
   }
 
   const { activeProvider: provider, activeModel: model, providers } = result.settings;
+
+  // The next turn must use the just-saved provider/model. An OpenCode server
+  // caches them at spawn time, so drop it now: the engine respawns lazily on the
+  // next message with the new config instead of answering with the old provider.
+  try {
+    await invalidateOpencodeConfig();
+  } catch (err) {
+    console.warn(`[Settings] Gagal invalidasi konfigurasi OpenCode: ${err.message}`);
+  }
+
   console.log(`[Settings] Active LLM → ${provider}/${model}`);
   res.json({ ok: true, activeProvider: provider, activeModel: model, providers });
 });

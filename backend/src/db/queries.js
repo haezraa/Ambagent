@@ -170,20 +170,41 @@ export async function deleteMessagesFrom(sessionId, messageId, db = getPool()) {
 }
 
 /**
+ * Drop the UI-only error rows before the history is replayed to the model.
+ *
+ * A failed turn is stored so its red bubble survives Ctrl+R (`meta.isError`).
+ * Feeding that row back to the provider would make the model treat a string it
+ * never produced as its own previous answer. Older rows carried the flag on
+ * `raw_message`, so both shapes are honoured. Pure, so it is checked without a DB.
+ *
+ * @param {Array<{raw_message, meta}>} rows
+ */
+export function filterErrorRows(rows) {
+  return rows.filter((row) => {
+    if (parseMeta(row.meta)?.isError) return false;
+    try {
+      const raw = typeof row.raw_message === 'string' ? JSON.parse(row.raw_message) : row.raw_message;
+      return !raw?.isError;
+    } catch {
+      return true;
+    }
+  });
+}
+
+/**
  * Returns the full OpenAI-format conversation history reconstructed from raw_message.
  * Excludes system messages (they are rebuilt from scratch each request) and any
- * UI-only entries flagged `isError` — an error bubble must never be replayed to
- * the model as if it were its own previous answer.
+ * UI-only error row (see `filterErrorRows`).
  * Safe to pass directly to the LLM as the `history` array.
  */
 export async function getHistory(sessionId) {
   const db = getPool();
   const [rows] = await db.execute(
-    'SELECT raw_message FROM messages WHERE session_id = ? AND role != ? ORDER BY id ASC',
+    'SELECT raw_message, meta FROM messages WHERE session_id = ? AND role != ? ORDER BY id ASC',
     [sessionId, 'system']
   );
 
-  return rows
+  return filterErrorRows(rows)
     .map((row) => {
       try {
         // mysql2 may already parse JSON columns — handle both cases
@@ -194,8 +215,7 @@ export async function getHistory(sessionId) {
         // Fallback: should never happen, but don't crash the agent loop
         return { role: 'user', content: '[corrupted message]' };
       }
-    })
-    .filter((msg) => !msg?.isError);
+    });
 }
 
 /**
@@ -316,6 +336,11 @@ export function foldUiHistory(rows) {
     if (row.role === 'assistant') {
       const calls = Array.isArray(raw.tool_calls) ? raw.tool_calls : [];
       const text = typeof raw.content === 'string' ? raw.content.trim() : '';
+      const meta = parseMeta(row.meta);
+      const isError = Boolean(meta?.isError) || Boolean(raw.isError);
+      // A turn recorded with its timeline replays verbatim (an OpenCode answer
+      // carries both tool_calls and its recorded timeline).
+      const hasRecorded = Array.isArray(meta?.timeline) && meta.timeline.length > 0;
 
       const mapped = calls.map((c) => {
         let args = c?.function?.arguments;
@@ -328,15 +353,27 @@ export function foldUiHistory(rows) {
       });
       pendingCalls.push(...mapped);
 
-      // Intermediate step (no text) or an empty stray answer → not a bubble.
-      if (!text) continue;
+      // An intermediate step (tool_calls with no recorded timeline) owns the
+      // calls but no bubble of its own. Its intro text ("Baik, saya akan
+      // buatkan...") is replayed in order from the answer row's recorded
+      // timeline as a `text` segment; emitting a bubble here would both strand
+      // it above the answer and drop it to the bottom of the turn. An empty
+      // stray answer is skipped the same way.
+      if (!text || (calls.length > 0 && !hasRecorded)) continue;
 
       // A turn recorded with its timeline (thought blocks + tool steps) replays
       // verbatim — that is what keeps the reloaded timeline identical to the
       // live stream, including the "Thought for Xs" rows. Rows written before
       // `meta` existed (or turns with no timeline) fall back to the legacy fold:
       // each call re-paired with its stored, compacted result.
-      const recorded = stepsFromMeta(parseMeta(row.meta));
+      const recorded = stepsFromMeta(meta);
+      // The closing answer is drawn as the bubble body. When the recorded
+      // timeline ends with the very same passage (an engine that streamed it as
+      // text), drop that trailing segment so the sentence is not shown twice.
+      if (text && recorded.length > 0) {
+        const last = recorded[recorded.length - 1];
+        if (last.type === 'text' && last.content.trim() === text) recorded.pop();
+      }
       let steps;
       if (recorded.length > 0) {
         // A `Write` / `Edit` row is only expandable when it carries a diff. New
@@ -364,7 +401,7 @@ export function foldUiHistory(rows) {
         content: text,
         ...(steps.length > 0 ? { steps } : {}),
         ...(pendingDiffs.length > 0 ? { diffs: pendingDiffs } : {}),
-        ...(raw.isError ? { isError: true } : {}),
+        ...(isError ? { isError: true } : {}),
         created_at: row.created_at,
       });
       pendingCalls = [];

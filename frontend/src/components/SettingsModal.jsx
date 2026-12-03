@@ -223,6 +223,7 @@ export function AgentEngineTab({ appSettings, onSaved }) {
   const [engineMode, setEngineMode]   = useState(appSettings?.engineMode ?? 'auto');
   const [approval, setApproval]       = useState(appSettings?.defaultApprovalMode ?? 'smart');
   const [steps, setSteps]             = useState(appSettings?.maxToolSteps ?? 25);
+  const [tokens, setTokens]           = useState(appSettings?.maxTokens ?? 4096);
   const [prompt, setPrompt]           = useState(appSettings?.globalSystemPrompt ?? '');
   const [saving, setSaving]           = useState(false);
   const [result, setResult]           = useState(null);
@@ -236,6 +237,7 @@ export function AgentEngineTab({ appSettings, onSaved }) {
         engineMode,
         defaultApprovalMode: approval,
         maxToolSteps: Number(steps),
+        maxTokens: Number(tokens),
         globalSystemPrompt: prompt,
       });
       onSaved?.(saved);
@@ -283,6 +285,23 @@ export function AgentEngineTab({ appSettings, onSaved }) {
         />
       </div>
       <div style={S.hint}>Agent berhenti dengan pesan rapi bila jumlah langkah tool mencapai batas ini (5–100).</div>
+
+      <div style={S.label}>Max Output Tokens (maxTokens): {tokens}</div>
+      <div style={S.row}>
+        <input
+          type="range" min={256} max={32768} step={256} value={tokens}
+          onChange={(e) => setTokens(Number(e.target.value))}
+          style={{ flex: 1, accentColor: 'var(--accent)' }}
+          aria-label="Max Output Tokens"
+        />
+        <input
+          type="number" min={256} max={32768} value={tokens}
+          onChange={(e) => setTokens(Math.max(256, Math.min(32768, Number(e.target.value) || 256)))}
+          style={{ ...S.input, flex: '0 0 90px' }}
+          aria-label="Max Output Tokens (angka)"
+        />
+      </div>
+      <div style={S.hint}>Batas token keluaran per respons (256–32768). Untuk model free-tier ketat (mis. Groq) nilai <b>800–1024</b> disarankan agar permintaan tidak ditolak.</div>
 
       <div style={S.label}>Global System Prompt</div>
       <textarea

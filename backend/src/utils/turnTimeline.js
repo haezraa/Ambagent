@@ -103,6 +103,25 @@ export function createTurnRecorder({ now = Date.now } = {}) {
           break;
         }
 
+        case 'text':
+        case 'delta': {
+          // Assistant prose that appears before / between tool calls. It is
+          // streamed as its own event (`text`/`delta`) rather than folded into
+          // the final answer, so the chronological order survives a reload
+          // instead of dropping to the bottom of the turn.
+          const chunk = typeof payload.text === 'string' ? payload.text
+            : typeof payload.content === 'string' ? payload.content
+              : typeof payload.delta === 'string' ? payload.delta : '';
+          if (!chunk) break;
+          closeThought(now());
+          // Merge the deltas of one passage into a single segment: a per-token
+          // event would otherwise store a segment per token.
+          const last = steps[steps.length - 1];
+          if (last && last.type === 'text') last.text = `${last.text}${chunk}`;
+          else steps.push({ type: 'text', text: chunk, at: now() });
+          break;
+        }
+
         case 'tool_call': {
           closeThought(now());
           steps.push({
@@ -199,6 +218,11 @@ export function stepsFromMeta(meta) {
   const steps = [];
 
   for (const step of timeline) {
+    if (step?.type === 'text') {
+      steps.push({ type: 'text', content: step.text ?? '' });
+      continue;
+    }
+
     if (step?.type === 'thought') {
       steps.push({
         type: 'thinking',

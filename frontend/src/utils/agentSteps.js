@@ -82,6 +82,13 @@ export function buildTimeline(trace, diffs, now = null) {
   let open = null;   // tool call still waiting for its result
 
   for (const step of Array.isArray(trace) ? trace : []) {
+    if (step?.type === 'text') {
+      // Assistant prose that streamed before / between tool calls. Kept in
+      // order on the rail so it stays above the Write/Edit card it introduces
+      // rather than dropping to the bottom as the closing answer.
+      nodes.push({ kind: 'text', text: String(step.content ?? ''), at: step.at ?? null });
+      continue;
+    }
     if (step?.type === 'thinking') {
       nodes.push({
         kind: 'thought',
@@ -135,7 +142,7 @@ export function buildTimeline(trace, diffs, now = null) {
   for (const diff of left) nodes.push({ kind: 'diff', tool: null, label: 'Diff', diff, result: null, error: null, status: 'done' });
 
   for (const [i, node] of nodes.entries()) {
-    if (node.kind === 'thought') {
+    if (node.kind === 'thought' || node.kind === 'text') {
       if (node.durationMs > 0) {
         // Replayed from the DB: the duration was frozen when the turn ended, so
         // the row reads the same after a reload as it did live.
