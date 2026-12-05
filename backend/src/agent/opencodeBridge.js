@@ -588,18 +588,39 @@ async function handleEvent(turn, event) {
     case 'session.idle':
       // v2 marks the end of a turn with `session.execution.succeeded`; a server
       // sitting between turns may additionally emit `session.idle`.
-      finishTurn(turn);
-      return;
+      return finishTurn(turn);
 
     default:
   }
 }
 
 /** One turn's answer is complete: forward the text, then unblock `runOpencodeTurn`. */
-function finishTurn(turn) {
+async function finishTurn(turn) {
   if (turn.finished) return;
+  await flushPendingToolResults(turn);
   if (turn.text.trim()) turn.emit('done', { fullContent: turn.text });
   turn.finish('idle');   // an empty answer emits nothing — same as the native loop
+}
+
+/**
+ * A server may emit `session.idle` before (or instead of) `session.tool.success`,
+ * which would close the turn with its diff card missing. Before resolving the
+ * turn, rebuild any result the file on disk proves actually happened.
+ */
+async function flushPendingToolResults(turn) {
+  const answered = new Set(turn.toolResults.map((r) => r.id));
+  for (const call of turn.toolCalls) {
+    if (!call.id || answered.has(call.id)) continue;
+    if (!SNAPSHOT_TOOLS.has(call.name)) continue;
+    const { input } = turn.toolInputs.get(call.id) || {};
+    if (!input) continue;
+    const { diff } = await diffFor(turn, input);
+    // Nothing to restore/report when the snapshot never existed or the file is unchanged.
+    if (!diff || diff.addedLines + diff.removedLines === 0) continue;
+    const result = { output: '', diff };
+    turn.toolResults.push({ ...result, id: call.id });
+    turn.emit('tool_result', { tool: call.name, result });
+  }
 }
 
 function streamText(turn, data) {
