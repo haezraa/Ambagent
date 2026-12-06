@@ -36,7 +36,7 @@ export const DEFAULT_APP_SETTINGS = {
   maxTokens: 4096,
   globalSystemPrompt: '',
   snapshotRetentionDays: 7,
-  uiPrefs: { autoExpandThought: false, autoExpandBash: true, codeFontSize: 'normal' },
+  uiPrefs: { autoExpandThought: false, autoExpandBash: true, autoExpandDiff: false, codeFontSize: 'normal' },
 };
 
 let cache = null;
@@ -61,6 +61,7 @@ function sanitize(raw) {
     uiPrefs: {
       autoExpandThought: typeof ui.autoExpandThought === 'boolean' ? ui.autoExpandThought : DEFAULT_APP_SETTINGS.uiPrefs.autoExpandThought,
       autoExpandBash: typeof ui.autoExpandBash === 'boolean' ? ui.autoExpandBash : DEFAULT_APP_SETTINGS.uiPrefs.autoExpandBash,
+      autoExpandDiff: typeof ui.autoExpandDiff === 'boolean' ? ui.autoExpandDiff : DEFAULT_APP_SETTINGS.uiPrefs.autoExpandDiff,
       codeFontSize: CODE_FONT_SIZES.includes(ui.codeFontSize) ? ui.codeFontSize : DEFAULT_APP_SETTINGS.uiPrefs.codeFontSize,
     },
   };
@@ -135,7 +136,7 @@ export function saveAppSettings(patch) {
     if (!patch.uiPrefs || typeof patch.uiPrefs !== 'object' || Array.isArray(patch.uiPrefs)) {
       throw new Error('uiPrefs harus berupa objek.');
     }
-    for (const key of ['autoExpandThought', 'autoExpandBash']) {
+    for (const key of ['autoExpandThought', 'autoExpandBash', 'autoExpandDiff']) {
       if (patch.uiPrefs[key] !== undefined) {
         if (typeof patch.uiPrefs[key] !== 'boolean') throw new Error(`uiPrefs.${key} harus boolean.`);
         next.uiPrefs[key] = patch.uiPrefs[key];

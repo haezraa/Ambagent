@@ -53,17 +53,48 @@ const { getSnapshotStats, cleanupSnapshots } = await import('../src/utils/snapsh
   check('defaults: maxTokens 4096', d.maxTokens === 4096);
   check('defaults: retention 7', d.snapshotRetentionDays === 7);
   check('defaults: uiPrefs', d.uiPrefs.autoExpandThought === false && d.uiPrefs.autoExpandBash === true && d.uiPrefs.codeFontSize === 'normal');
+  check('defaults: autoExpandDiff off', d.uiPrefs.autoExpandDiff === false);
 
   const saved = saveAppSettings({ maxToolSteps: 40, maxTokens: 1024, uiPrefs: { codeFontSize: 'large' } });
   check('patch: partial merge keeps other fields', saved.maxToolSteps === 40 && saved.maxTokens === 1024 && saved.engineMode === 'auto' && saved.uiPrefs.autoExpandBash === true && saved.uiPrefs.codeFontSize === 'large');
+
+  const diffOn = saveAppSettings({ uiPrefs: { autoExpandDiff: true } });
+  check('patch: uiPrefs.autoExpandDiff accepted', diffOn.uiPrefs.autoExpandDiff === true && diffOn.uiPrefs.autoExpandBash === true);
+  const diffOff = saveAppSettings({ uiPrefs: { autoExpandDiff: false } });
+  check('patch: uiPrefs.autoExpandDiff back to false', diffOff.uiPrefs.autoExpandDiff === false);
+
+  // Two-way sync: pill mengirim POST {defaultApprovalMode} saja.
+  saveAppSettings({
+    engineMode: 'opencode', maxToolSteps: 30, maxTokens: 2048, globalSystemPrompt: 'jangan dihapus',
+    snapshotRetentionDays: 3, uiPrefs: { autoExpandDiff: true, codeFontSize: 'large' },
+  });
+  const fromPill = saveAppSettings({ defaultApprovalMode: 'off' });
+  check('pill→settings: partial patch keeps every other field',
+    fromPill.defaultApprovalMode === 'off' && fromPill.engineMode === 'opencode' && fromPill.maxToolSteps === 30
+    && fromPill.maxTokens === 2048 && fromPill.globalSystemPrompt === 'jangan dihapus'
+    && fromPill.snapshotRetentionDays === 3 && fromPill.uiPrefs.autoExpandDiff === true
+    && fromPill.uiPrefs.codeFontSize === 'large');
+
+  // Kembalikan state yang diasumsikan oleh cek persistence di bawah.
+  saveAppSettings({
+    engineMode: 'auto', maxToolSteps: 40, maxTokens: 1024, globalSystemPrompt: '',
+    snapshotRetentionDays: 7, uiPrefs: { autoExpandDiff: false },
+  });
 
   resetAppSettingsCache();
   const reloaded = getAppSettings();
   check('persistence: survives cache reset (disk round-trip)', reloaded.maxToolSteps === 40 && reloaded.maxTokens === 1024 && reloaded.uiPrefs.codeFontSize === 'large');
 
+  // Nilai yang dibaca UI untuk pill approval berasal dari endpoint yang sama.
+  saveAppSettings({ defaultApprovalMode: 'manual' });
+  resetAppSettingsCache();
+  check('sync: defaultApprovalMode persisted for the pill', getAppSettings().defaultApprovalMode === 'manual');
+  saveAppSettings({ defaultApprovalMode: 'smart' });
+
   const bad = [
     [{ engineMode: 'turbo' }, 'engineMode'],
     [{ defaultApprovalMode: 'yolo' }, 'approvalMode'],
+    [{ uiPrefs: { autoExpandDiff: 'yes' } }, 'autoExpandDiff'],
     [{ maxToolSteps: 4 }, 'steps low'],
     [{ maxToolSteps: 101 }, 'steps high'],
     [{ maxToolSteps: 12.5 }, 'steps float'],

@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import esbuild from 'esbuild';
+import { APPROVAL_MODE_KEY, resolveApprovalMode, syncedApprovalMode, applyApprovalMode } from '../src/utils/approvalMode.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FRONTEND = path.resolve(HERE, '..');
@@ -241,10 +242,28 @@ try {
   check('storage: retention trigger shows the active value', s.includes('7 hari'));
   check('storage: cleanup button + active cleanup mode', s.includes('Bersihkan Snapshot Sekarang') && s.includes('Hanya yang kedaluwarsa'));
   check('storage: thought/bash toggles', s.includes('Expand blok Thought') && s.includes('Expand output Bash') && s.includes('role="switch"'));
+  check('storage: diff toggle present, off by default', s.includes('Expand diff Write/Edit'));
   check('storage: bash toggle on by default', s.includes('aria-checked="true"'));
   check('storage: font size trigger shows the active value', s.includes('Normal') && s.includes('Ukuran font kode'));
   check('storage: shortcuts', ['Ctrl+K', 'Ctrl+Enter', 'Esc'].every((x) => s.includes(x)) && s.includes('Sebut file workspace'));
   check('storage: wipe history two-step button', s.includes('Hapus Semua Riwayat Chat'));
+
+  // ── Approval mode sync: Pengaturan → pill kotak input ─────────────────────
+  check('approval sync: app default beats a stale localStorage value', resolveApprovalMode('off', 'manual') === 'off');
+  check('approval sync: app default applies on mount', resolveApprovalMode('smart', null) === 'smart' && resolveApprovalMode('manual', null) === 'manual');
+  check('approval sync: stored value only while settings are loading', resolveApprovalMode(null, 'off') === 'off');
+  check('approval sync: invalid values fall back to manual', resolveApprovalMode(null, 'nope') === 'manual' && resolveApprovalMode('nope', 'nope') === 'manual');
+  check('approval sync: storage key unchanged', APPROVAL_MODE_KEY === 'ambagent_approval_mode');
+  check('approval sync: after Simpan pill takes the saved default', syncedApprovalMode('smart') === 'smart' && resolveApprovalMode('smart', 'off') === 'smart');
+  check('approval sync: + New Chat resets pill to the default', syncedApprovalMode('manual') === 'manual' && resolveApprovalMode('manual', 'off') === 'manual');
+  check('approval sync: no reset while settings are unloaded', syncedApprovalMode(null) === null);
+
+  // ── Two-way sync: pill → appSettings → dropdown modal ────────────────────
+  const baseSettings = { engineMode: 'auto', defaultApprovalMode: 'smart', maxToolSteps: 25 };
+  const afterPill = applyApprovalMode(baseSettings, 'off');
+  check('pill→settings: state default updated for the modal', afterPill.defaultApprovalMode === 'off' && afterPill.engineMode === 'auto' && afterPill.maxToolSteps === 25);
+  check('pill→settings: unknown mode ignored', applyApprovalMode(baseSettings, 'yolo') === baseSettings);
+  check('settings→pill: saved default wins over the old value', resolveApprovalMode(afterPill.defaultApprovalMode, 'smart') === 'off' && syncedApprovalMode(afterPill.defaultApprovalMode) === 'off');
 
   // ── ModelModal regression: shell + shared panel still one component ───────
   check('ModelModal still renders after extraction', modelModal.includes('role="dialog"') && modelModal.includes('aria-label="Tutup"'));

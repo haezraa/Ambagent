@@ -228,6 +228,11 @@ export function AgentEngineTab({ appSettings, onSaved }) {
   const [saving, setSaving]           = useState(false);
   const [result, setResult]           = useState(null);
 
+  // Dropdown mengikuti nilai terbaru, termasuk saat pill bar chat mengubahnya.
+  useEffect(() => {
+    if (appSettings?.defaultApprovalMode) setApproval(appSettings.defaultApprovalMode);
+  }, [appSettings?.defaultApprovalMode]);
+
   const save = async () => {
     if (saving) return;
     setSaving(true);
@@ -240,7 +245,8 @@ export function AgentEngineTab({ appSettings, onSaved }) {
         maxTokens: Number(tokens),
         globalSystemPrompt: prompt,
       });
-      onSaved?.(saved);
+      // Simpan default approval = pill di kotak input ikut disinkronkan.
+      onSaved?.(saved, { approvalModeResync: true });
       setResult({ ok: true, text: 'Pengaturan agent tersimpan.' });
     } catch (err) {
       setResult({ ok: false, text: err.message });
@@ -433,7 +439,7 @@ export function StorageDisplayTab({ appSettings, onSaved, onHistoryCleared }) {
   const [wipeArmed, setWipeArmed] = useState(false);
   const [wiping, setWiping]       = useState(false);
 
-  const ui = appSettings?.uiPrefs ?? { autoExpandThought: false, autoExpandBash: true, codeFontSize: 'normal' };
+  const ui = appSettings?.uiPrefs ?? { autoExpandThought: false, autoExpandBash: true, autoExpandDiff: false, codeFontSize: 'normal' };
   const retention = appSettings?.snapshotRetentionDays ?? 7;
 
   const loadStats = useCallback(async () => {
@@ -577,6 +583,12 @@ export function StorageDisplayTab({ appSettings, onSaved, onHistoryCleared }) {
         hint="Output terminal terbuka otomatis di timeline."
         checked={ui.autoExpandBash}
         onChange={(v) => patchSettings({ uiPrefs: { autoExpandBash: v } })}
+      />
+      <Toggle
+        label="Expand diff Write/Edit secara default"
+        hint="Kartu diff dari tool Write/Edit terbuka otomatis di timeline."
+        checked={ui.autoExpandDiff}
+        onChange={(v) => patchSettings({ uiPrefs: { autoExpandDiff: v } })}
       />
       <div style={{ ...S.toggleRow, borderBottom: 'none' }}>
         <div>

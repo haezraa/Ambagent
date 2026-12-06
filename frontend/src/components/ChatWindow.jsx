@@ -7,7 +7,7 @@ import RightFileSidebar from './RightFileSidebar.jsx';
 import WorkspaceModal from './WorkspaceModal.jsx';
 import ModelModal from './ModelModal.jsx';
 import { mutationCount } from '../utils/agentSteps.js';
-import { APPROVAL_MODE_KEY, isValidApprovalMode } from '../utils/approvalMode.js';
+import { APPROVAL_MODE_KEY, isValidApprovalMode, resolveApprovalMode, syncedApprovalMode } from '../utils/approvalMode.js';
 
 const FILE_PANEL_KEY = 'ambagent.filePanel';
 
@@ -144,31 +144,30 @@ const S = {
 export default function ChatWindow({
   sessionId, sessionTitle, projectPath, onWorkspaceChange, onSessionCreated, onAutoTitle,
   sidebarCollapsed, onToggleSidebar, uiPrefs = null, defaultApprovalMode = null,
+  approvalResetToken = 0,
+  onApprovalModeChange = null,
 }) {
   const [approvalMode, setApprovalMode] = useState(() => {
     try {
-      const saved = localStorage.getItem(APPROVAL_MODE_KEY);
-      return isValidApprovalMode(saved) ? saved : 'manual';
+      return resolveApprovalMode(defaultApprovalMode, localStorage.getItem(APPROVAL_MODE_KEY));
     } catch (_) {
-      return 'manual';
+      return resolveApprovalMode(defaultApprovalMode);
     }
   });
+  // appSettings.defaultApprovalMode adalah sumber kebenaran: berlaku saat mount,
+  // setelah Simpan di Pengaturan, dan saat + New Chat. Pilihan manual dari pill
+  // bertahan hanya sampai salah satu momen itu.
   useEffect(() => {
-    if (!approvalTouched.current) return; // default aplikasi tidak ikut dipersist
-    try { localStorage.setItem(APPROVAL_MODE_KEY, approvalMode); } catch (_) { /* private mode */ }
-  }, [approvalMode]);
-  // Default Approval Mode dari Pengaturan aplikasi — hanya bila user belum
-  // pernah memilih sendiri (tidak ada nilai tersimpan di localStorage).
-  const approvalTouched = useRef(false);
-  useEffect(() => {
-    if (approvalTouched.current) return;
-    try { if (localStorage.getItem(APPROVAL_MODE_KEY)) return; } catch (_) { return; }
-    if (isValidApprovalMode(defaultApprovalMode)) setApprovalMode(defaultApprovalMode);
-  }, [defaultApprovalMode]);
+    const next = syncedApprovalMode(defaultApprovalMode);
+    if (!next) return;
+    setApprovalMode(next);
+    try { localStorage.setItem(APPROVAL_MODE_KEY, next); } catch (_) { /* private mode */ }
+  }, [defaultApprovalMode, approvalResetToken]);
   const handleApprovalModeChange = useCallback((mode) => {
-    approvalTouched.current = true;
     setApprovalMode(mode);
-  }, []);
+    try { localStorage.setItem(APPROVAL_MODE_KEY, mode); } catch (_) { /* private mode */ }
+    onApprovalModeChange?.(mode); // simpan sebagai default aplikasi (two-way sync)
+  }, [onApprovalModeChange]);
 
   const { messages, isLoading, isLoadingHistory, pendingApproval, sendMessage, stopGeneration, approveAction, loadHistory, shouldSkipHistoryLoad, editMessage, retryMessage } =
     useChat({ sessionId, onSessionCreated, onAutoTitle, approvalMode, uiPrefs });
