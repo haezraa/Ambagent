@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { workspaceRouter } from '../src/routes/workspace.js';
+import { defaultProjectRoot } from '../src/config/projectRoot.js';
 
 // Isolated fixture workspace. Scanning a real parent folder (C:\Project) made
 // these assertions depend on unrelated files: the scanner's MAX_MATCHES cap
@@ -62,7 +63,7 @@ const nomatch = await get(`projectPath=${enc(root)}&q=zzzznotathing`);
 check('no-match returns empty', nomatch.files.length === 0);
 
 const bad = await get(`projectPath=${enc('C:/definitely/not/here')}`);
-check('invalid projectPath falls back to default root', typeof bad.root === 'string' && bad.root.includes('dummy-project'), bad.root);
+check('invalid projectPath falls back to default root', typeof bad.root === 'string' && bad.root === defaultProjectRoot(), bad.root);
 
 const long = await get(`projectPath=${enc(root)}&q=${'x'.repeat(200)}`);
 check('over-long query rejected', long.error !== undefined, long.error || '');

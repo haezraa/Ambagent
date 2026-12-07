@@ -32,6 +32,7 @@ import { loadProjectRules } from '../utils/projectRules.js';
 import { checkAction, validatePath } from '../guardrails/enforcer.js';
 import { buildLineDiff } from '../utils/diff.js';
 import { createSnapshot } from '../utils/snapshots.js';
+import { sanitizeEngineText } from '../utils/engineText.js';
 
 /**
  * OpenCode built-in tool name → Ambagent guardrail tool name.
@@ -365,7 +366,7 @@ export async function runOpencodeTurn({
       signal.addEventListener('abort', () => { turn.abort().catch(() => {}); }, { once: true });
     }
 
-    emit('thinking', { content: 'OpenCode agent: mengerjakan permintaan...' });
+    emit('thinking', { content: sanitizeEngineText('OpenCode agent: mengerjakan permintaan...') });
 
     // Raw POST: the generated SDK maps the body as `{ prompt: {...} }`, but the
     // running server takes the prompt fields flat (`{ text, files }`).
@@ -377,6 +378,9 @@ export async function runOpencodeTurn({
       toolCalls  : turn.toolCalls,
       toolResults: turn.toolResults,
       aborted    : turn.aborted,
+      // `session.execution.failed` ends the turn without throwing: the error is
+      // kept here so the route can persist and surface it instead of dropping it.
+      errorText  : turn.errorText || null,
     };
   } catch (err) {
     // Same treatment for a server that died mid-turn.
@@ -485,7 +489,7 @@ function createTurn({ server, opencodeSessionId, emit, waitForApproval, approval
   const timer = setTimeout(() => {
     if (turn.aborted) return;
     console.warn(`[OpencodeBridge] Turn ${opencodeSessionId} melewati batas waktu ${TURN_TIMEOUT_MS}ms.`);
-    turn.emit('error', { message: 'Agent OpenCode tidak menyelesaikan jawaban dalam batas waktu.' });
+    turn.emit('error', { message: sanitizeEngineText('Agent OpenCode tidak menyelesaikan jawaban dalam batas waktu.') });
     turn.finish('timeout');
   }, TURN_TIMEOUT_MS);
 
@@ -635,9 +639,12 @@ async function handleToolResult(turn, data, errorText) {
   const toolName = GUARD_TOOL[tool] || tool || 'tool';
 
   if (errorText) {
-    const result = { error: errorText };
+    // Tool *errors* are engine text, so they are white-labelled; tool output
+    // below is the user's own command output and is left verbatim.
+    const safeError = sanitizeEngineText(errorText);
+    const result = { error: safeError };
     turn.toolResults.push({ ...result, id: data.id });
-    turn.emit('tool_result', { tool: toolName, result, error: errorText });
+    turn.emit('tool_result', { tool: toolName, result, error: safeError });
     return;
   }
 
@@ -658,8 +665,8 @@ function guardArgs(opencodeTool, input) {
 
 function describeError(error) {
   if (!error) return '';
-  if (typeof error === 'string') return error;
-  return error.message || error.data?.message || JSON.stringify(error).slice(0, 300);
+  if (typeof error === 'string') return sanitizeEngineText(error);
+  return sanitizeEngineText(error.message || error.data?.message || JSON.stringify(error).slice(0, 300));
 }
 
 // ── Permission → approval flow ───────────────────────────────────────────────

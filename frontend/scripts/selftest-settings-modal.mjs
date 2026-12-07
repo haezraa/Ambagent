@@ -221,7 +221,11 @@ try {
   const a = tabs.agent;
   check('agent: engine + approval use CustomSelect (no native <select>)', !a.includes('<select')
     && (a.match(/data-custom-select="true"/g) || []).length === 2, String((a.match(/data-custom-select="true"/g) || []).length));
-  check('agent: engine trigger shows the active option', a.includes('Auto — OpenCode + Native Fallback'));
+  check('agent: engine trigger shows the active option', a.includes('Auto — Ambagent Engine + Native Fallback'));
+  // Option rows render only when the dropdown is open, so the closed tab shows
+  // the active label and the hint; the assertion covers both plus the leak.
+  check('agent: engine labels are white-labelled', a.includes('Ambagent Engine Only')
+    && !a.includes('OpenCode'));
   check('agent: approval trigger shows the active option', a.includes('Smart — hanya aksi berisiko yang butuh persetujuan'));
   check('agent: maxToolSteps slider 5–100', a.includes('type="range"') && a.includes('min="5"') && a.includes('max="100"'));
   check('agent: maxTokens slider 256–32768', a.includes('min="256"') && a.includes('max="32768"'));

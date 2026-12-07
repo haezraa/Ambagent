@@ -167,6 +167,7 @@ export default function WorkspaceModal({ sessionId, currentPath, onClose, onWork
   const [loading, setLoading]       = useState(false);
   const [error, setError]           = useState(null);
   const [applying, setApplying]     = useState(false);
+  const [picking, setPicking]       = useState(false);
 
   const browse = useCallback(async (target) => {
     setLoading(true);
@@ -190,6 +191,32 @@ export default function WorkspaceModal({ sessionId, currentPath, onClose, onWork
 
   // Start browsing at the session's current workspace.
   useEffect(() => { browse(currentPath || ''); }, [browse, currentPath]);
+
+  // "Buka" → native folder dialog (Explorer on Windows), then list the result.
+  const pickNativeFolder = useCallback(async () => {
+    if (picking) return;
+    setPicking(true);
+    setError(null);
+    try {
+      const r = await fetch('/api/workspace/pick-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initialPath: pathInput.trim() || listing?.currentPath || '' }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setError(data.error || `Gagal membuka dialog folder (HTTP ${r.status}).`);
+        return;
+      }
+      if (data.canceled || !data.path) return;
+      setPathInput(data.path);
+      await browse(data.path);
+    } catch (err) {
+      setError(`Gagal membuka dialog folder: ${err.message}`);
+    } finally {
+      setPicking(false);
+    }
+  }, [picking, pathInput, listing, browse]);
 
   // Esc to close
   useEffect(() => {
@@ -258,11 +285,12 @@ export default function WorkspaceModal({ sessionId, currentPath, onClose, onWork
             onKeyDown={(e) => { if (e.key === 'Enter') browse(pathInput); }}
           />
           <button
-            style={{ ...S.smallBtn, ...(loading ? S.btnDisabled : {}) }}
-            onClick={() => browse(pathInput)}
-            disabled={loading}
+            style={{ ...S.smallBtn, ...((loading || picking) ? S.btnDisabled : {}) }}
+            onClick={pickNativeFolder}
+            disabled={loading || picking}
+            title="Pilih folder lewat dialog sistem (Explorer)"
           >
-            {loading ? 'Memuat…' : 'Buka'}
+            {picking ? 'Memilih…' : 'Buka'}
           </button>
         </div>
 

@@ -13,6 +13,14 @@ import DiffBody from './DiffBody.jsx';
 const RAIL = 'rgba(255,255,255,0.12)';
 const DOT = { done: '#4ade80', running: '#ffffff', error: '#f87171', muted: '#71717a' };
 
+/**
+ * Thought rows saved before the white-label rename still carry the internal
+ * engine name in MySQL; render them as the name the user sees today.
+ */
+const legacyEngineText = (text) => (typeof text === 'string'
+  ? text.replace(/(^|\n)OpenCode agent:/g, '$1Ambagent Engine:')
+  : text);
+
 const IconChevron = ({ open }) => (
   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
        style={{ transform: open ? 'rotate(90deg)' : 'rotate(0deg)', transition: 'transform 0.15s', flexShrink: 0 }}>
@@ -206,7 +214,7 @@ function Node({ node, streaming, first, last, onOpenFile, onRestored, uiPrefs = 
           <IconChevron open={open} />
           Thought{node.seconds ? ` for ${node.seconds}s` : ''}
         </button>
-        {open && <div style={S.thoughtBody}>{node.text || '(kosong)'}</div>}
+        {open && <div style={S.thoughtBody}>{legacyEngineText(node.text) || '(kosong)'}</div>}
       </Row>
     );
   }

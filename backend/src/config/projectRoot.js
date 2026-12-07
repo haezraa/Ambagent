@@ -10,13 +10,42 @@
 
 import fs   from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname  = path.dirname(fileURLToPath(import.meta.url));
+// <repo>/backend — the folder `npm start` runs from. Relative PROJECT_ROOT
+// values in .env are resolved against it, not against whatever cwd a launcher
+// happens to have.
+export const BACKEND_DIR = path.resolve(__dirname, '..', '..');
+export const REPO_ROOT   = path.resolve(BACKEND_DIR, '..');
+/** Parent of the repo — the default coding workspace (C:\Project here). */
+export const PARENT_OF_REPO = path.resolve(BACKEND_DIR, '..', '..');
 
 /**
- * Default workspace: PROJECT_ROOT from .env, resolved against the backend cwd.
+ * Default workspace for new chats.
+ *
+ * 1. PROJECT_ROOT from .env when set and the folder exists.
+ * 2. Otherwise the folder that contains the repo (C:\Project), so new chats
+ *    start in the user's project area instead of the bundled dummy-project.
+ * 3. If that is missing, the repo itself, then the cwd.
+ *
  * Never used directly by tools — chat.js resolves the session's own path first.
  */
 export function defaultProjectRoot() {
-  return path.resolve(process.cwd(), process.env.PROJECT_ROOT || './dummy-project');
+  const configured = (process.env.PROJECT_ROOT || '').trim();
+  if (configured) {
+    const resolved = path.resolve(BACKEND_DIR, configured);
+    if (fs.existsSync(resolved)) return resolved;
+    console.warn(`[Workspace] PROJECT_ROOT "${configured}" tidak ditemukan — memakai folder default.`);
+  }
+
+  const candidates = [PARENT_OF_REPO, REPO_ROOT, process.cwd()];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) return candidate;
+    } catch (_) { /* keep looking */ }
+  }
+  return path.resolve(process.cwd());
 }
 
 /**

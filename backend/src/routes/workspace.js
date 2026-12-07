@@ -4,6 +4,7 @@
  * Per-session workspace management.
  *
  *   GET   /api/fs/browse?path=...      — folder browser for the UI
+ *   POST  /api/workspace/pick-folder   — native folder dialog (Explorer)
  *   GET   /api/fs/files?...            — flat file list for the @ mention picker
  *   GET   /api/fs/tree?...&dir=...     — one folder level for the right sidebar
  *   GET   /api/fs/read?...&path=...    — file content for the code viewer
@@ -21,6 +22,7 @@ import { getSession, updateSessionWorkspace } from '../db/queries.js';
 import { defaultProjectRoot, resolveExistingDirectory, canonicalPath } from '../config/projectRoot.js';
 import { validatePath } from '../guardrails/enforcer.js';
 import { restoreSnapshot } from '../utils/snapshots.js';
+import { pickFolder } from '../utils/folderPicker.js';
 
 export const workspaceRouter = express.Router();
 
@@ -167,6 +169,35 @@ workspaceRouter.get('/fs/browse', (req, res) => {
     directories,
     roots: listRoots(),
   });
+});
+
+// ── POST /api/workspace/pick-folder ───────────────────────────────────────────
+//
+// Opens the OS folder dialog (Explorer on Windows) and returns the chosen
+// folder. Body: { initialPath? } — used as the dialog's starting location when
+// it still exists. Cancelling is not an error: { canceled: true }.
+
+workspaceRouter.post('/workspace/pick-folder', async (req, res) => {
+  const rawInitial = typeof req.body?.initialPath === 'string' ? req.body.initialPath.trim() : '';
+
+  let initialPath = '';
+  if (rawInitial) {
+    const check = resolveExistingDirectory(rawInitial);
+    if (check.valid) initialPath = check.resolved;
+  }
+
+  try {
+    const result = await pickFolder({ initialPath });
+    if (result.canceled) return res.json({ canceled: true });
+    if (result.error) return res.status(result.unsupported ? 501 : 500).json({ error: result.error });
+
+    const check = resolveExistingDirectory(result.path);
+    if (!check.valid) return res.status(400).json({ error: check.error });
+    return res.json({ path: canonicalPath(check.resolved) });
+  } catch (err) {
+    console.error('[Workspace] Folder picker failed:', err);
+    return res.status(500).json({ error: `Gagal membuka dialog folder: ${err.message}` });
+  }
 });
 
 // ── GET /api/fs/files ─────────────────────────────────────────────────────────

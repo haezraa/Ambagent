@@ -139,8 +139,14 @@ const TABS = [
 ];
 
 const ENGINE_OPTIONS = [
-  { value: 'auto',     label: 'Auto — OpenCode + Native Fallback' },
-  { value: 'opencode', label: 'OpenCode Only' },
+  {
+    value: 'auto', label: 'Auto — Ambagent Engine + Native Fallback',
+    description: 'Ambagent Engine dulu, otomatis pindah ke native bila gagal.',
+  },
+  {
+    value: 'opencode', label: 'Ambagent Engine Only',
+    description: 'Tidak pernah fallback diam-diam ke native.',
+  },
   { value: 'native',   label: 'Native Engine Only' },
 ];
 const APPROVAL_OPTIONS = [
@@ -264,7 +270,7 @@ export function AgentEngineTab({ appSettings, onSaved }) {
         onChange={setEngineMode}
         ariaLabel="Engine Mode"
       />
-      <div style={S.hint}>Auto memakai OpenCode dan fallback ke native bila gagal. OpenCode Only tidak pernah fallback diam-diam.</div>
+      <div style={S.hint}>Auto memakai Ambagent Engine dan fallback ke native bila gagal. Ambagent Engine Only tidak pernah fallback diam-diam.</div>
 
       <div style={S.label}>Default Approval Mode</div>
       <CustomSelect

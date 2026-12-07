@@ -1,6 +1,7 @@
 import express from 'express';
 import { runAgentLoop } from '../agent/agentLoop.js';
 import { isOpencodeAvailable, runOpencodeTurn } from '../agent/opencodeBridge.js';
+import { sanitizeEngineText } from '../utils/engineText.js';
 import { defaultProjectRoot, resolveExistingDirectory } from '../config/projectRoot.js';
 import { getActiveConfig } from '../config/llmConfig.js';
 import { getAppSettings } from '../config/appSettings.js';
@@ -396,7 +397,13 @@ chatRouter.post('/chat', async (req, res) => {
           maxTokens: appSettings.maxTokens,
           globalSystemPrompt: appSettings.globalSystemPrompt,
         });
-        await persistOpencodeTurn(sessionId, out, emit, timeline.meta());
+        if (out.errorText) {
+          // The turn ended on `session.execution.failed`: keep the failure instead
+          // of saving an empty answer, so it survives a reload.
+          await persistOpencodeError(sessionId, out.errorText, emit, timeline.meta());
+        } else {
+          await persistOpencodeTurn(sessionId, out, emit, timeline.meta());
+        }
       } catch (err) {
         // An explicitly requested engine keeps its error visible; so does
         // engineMode 'opencode' (no silent fallback).
@@ -418,7 +425,7 @@ chatRouter.post('/chat', async (req, res) => {
       return;
     }
     console.error('[Chat] Agent loop error:', err);
-    const errorText = err.message || 'An unexpected error occurred.';
+    const errorText = sanitizeEngineText(err.message || 'An unexpected error occurred.');
     // Persist so the error survives Ctrl+R instead of leaving the turn
     // unanswered. `meta.isError` marks the row UI-only (getHistory drops it) and
     // the recorded timeline keeps the `Thought for Xs` block that streamed
@@ -478,6 +485,24 @@ async function persistOpencodeTurn(sessionId, out, emit, meta = null) {
   } catch (err) {
     // Persistence is best-effort — a DB outage must not fail a finished answer.
     console.warn('[Chat] Could not persist OpenCode turn:', err.message);
+  }
+}
+
+/**
+ * Persist a failed OpenCode turn. `meta.isError` marks the row UI-only (raw
+ * history drops it) and the bubble keeps the recorded timeline, so the error the
+ * user saw on screen is still there after Ctrl+R instead of an empty answer.
+ */
+async function persistOpencodeError(sessionId, errorText, emit, meta = null) {
+  try {
+    const errorId = await saveRawMessage(
+      sessionId,
+      { role: 'assistant', content: errorText },
+      { isError: true, timeline: meta?.timeline || [] },
+    );
+    if (errorId) emit?.('message_saved', { role: 'assistant', messageId: errorId });
+  } catch (err) {
+    console.warn('[Chat] Could not persist OpenCode error:', err.message);
   }
 }
 
