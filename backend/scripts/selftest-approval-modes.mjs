@@ -83,6 +83,34 @@ for (const tool of ['read_file', 'list_directory']) {
   needs('off', tool, { path: 'a.txt' }, false);
 }
 
+console.log('\n— web tools follow the mode, private targets never do —');
+// manual asks for a public lookup; smart/off run it straight away.
+needs('manual', 'webfetch', { url: 'https://example.com/docs' }, true);
+needs('manual', 'websearch', { query: 'express 5 async' }, true);
+needs('smart', 'webfetch', { url: 'https://example.com/docs' }, false);
+needs('smart', 'websearch', { query: 'express 5 async' }, false);
+needs('off', 'webfetch', { url: 'https://example.com/docs' }, false);
+needs('off', 'websearch', { query: 'express 5 async' }, false);
+
+// The engine's MCP id for the same tool must be classified identically.
+needs('smart', 'mcp__websearch__websearch', { query: 'express 5 async' }, false);
+needs('manual', 'mcp__websearch__websearch', { query: 'express 5 async' }, true);
+
+// Loopback / LAN is confirmed in EVERY mode, 'off' included.
+for (const mode of ['manual', 'smart', 'off']) {
+  for (const url of ['http://127.0.0.1:3000/admin', 'http://localhost/', 'http://192.168.1.10/', 'http://10.0.0.5/', 'http://[::1]/']) {
+    needs(mode, 'webfetch', { url }, true, url);
+  }
+  // A broken URL cannot slip through as auto-approved either.
+  needs(mode, 'webfetch', {}, true, 'no url');
+}
+
+// The reason names the target so the dialog is useful.
+const webDesc = checkAction({ toolName: 'webfetch', args: { url: 'https://example.com/x' }, approvalMode: 'manual' });
+check('web reason carries the URL', /example\.com/.test(webDesc.reason || ''), webDesc.reason);
+const searchDesc = checkAction({ toolName: 'websearch', args: { query: 'prisma migration' }, approvalMode: 'manual' });
+check('search reason carries the query', /prisma migration/.test(searchDesc.reason || ''), searchDesc.reason);
+
 console.log('\n— mode coercion —');
 check('unknown mode → manual', resolveApprovalMode('yolo') === 'manual');
 check('undefined mode → manual', resolveApprovalMode(undefined) === 'manual');

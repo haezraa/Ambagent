@@ -69,6 +69,34 @@ export function compactToolResult(toolName, result) {
         truncated: result.truncated,
       };
 
+    case 'webfetch':
+    case 'web_fetch':
+      return {
+        url: result.url ?? null,
+        finalUrl: result.finalUrl ?? result.url ?? null,
+        status: result.status ?? null,
+        contentType: result.contentType ?? null,
+        truncated: Boolean(result.truncated),
+        summary: typeof result.summary === 'string' ? clip(result.summary, MAX_ERROR) : undefined,
+        output: clip(result.output ?? result.content),
+      };
+
+    case 'websearch':
+    case 'web_search':
+      return {
+        query: result.query ?? null,
+        source: result.source ?? null,
+        count: result.count ?? (Array.isArray(result.results) ? result.results.length : undefined),
+        results: Array.isArray(result.results)
+          ? result.results.slice(0, 8).map((hit) => ({
+            title: clip(String(hit?.title ?? ''), 200),
+            url: clip(String(hit?.url ?? ''), 300),
+            snippet: clip(String(hit?.snippet ?? ''), 300),
+          }))
+          : undefined,
+        output: clip(result.output),
+      };
+
     case 'list_directory':
       return { path, count: result.count };
 

@@ -25,11 +25,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createOpencodeClient } from '@opencode-ai/sdk/v2';
+import { fileURLToPath } from 'node:url';
 
 import { getActiveConfig, resolveRequestConfig } from '../config/llmConfig.js';
 import { resolveUploadPath } from '../config/uploads.js';
 import { loadProjectRules } from '../utils/projectRules.js';
-import { checkAction, validatePath } from '../guardrails/enforcer.js';
+import { checkAction, validatePath, resolveApprovalMode } from '../guardrails/enforcer.js';
 import { buildLineDiff } from '../utils/diff.js';
 import { createSnapshot } from '../utils/snapshots.js';
 import { sanitizeEngineText } from '../utils/engineText.js';
@@ -52,7 +53,17 @@ const GUARD_TOOL = {
   glob     : 'search_files',
   grep     : 'search_in_files',
   list     : 'list_directory',
+  // Local MCP server registered by this bridge (see `buildServerConfig`): the
+  // engine names MCP tools `mcp__<server>__<tool>`.
+  'mcp__websearch__websearch': 'websearch',
 };
+
+/** The local MCP server that gives the engine `websearch` without an API key. */
+const WEBSEARCH_MCP_SCRIPT = fileURLToPath(new URL('../mcp/websearchMcp.js', import.meta.url));
+const WEBSEARCH_MCP_SERVER = 'websearch';
+/** How the engine names an MCP tool: `mcp__<server>__<tool>`. */
+const MCP_WEBSEARCH_TOOL_ID = `mcp__${WEBSEARCH_MCP_SERVER}__websearch`;
+
 
 
 /** Tools whose target file is snapshotted so the UI can offer "Pulihkan". */
@@ -74,10 +85,19 @@ const servers = new Map();
  * registered as one OpenAI-compatible provider instead of guessing which
  * built-in provider id matches `llm-settings.json`.
  */
-function buildServerConfig() {
+export function buildServerConfig({ network = 'ask' } = {}) {
   const { providerId, model } = getActiveConfig();
   const req = resolveRequestConfig({ providerId, model });
   if (!req.ok) throw new Error(req.error || `Konfigurasi provider "${providerId}" tidak valid.`);
+
+  const mcpServers = {};
+  if (fs.existsSync(WEBSEARCH_MCP_SCRIPT)) {
+    mcpServers[WEBSEARCH_MCP_SERVER] = {
+      type       : 'local',
+      command    : [process.execPath, WEBSEARCH_MCP_SCRIPT],
+      environment: {},
+    };
+  }
 
   return {
     config: {
@@ -92,7 +112,20 @@ function buildServerConfig() {
       model      : `${providerId}/${req.model}`,
       // Always 'ask': the permission event is the hook Ambagent uses to snapshot
       // the file and to apply `manual`/`smart`/`off` itself.
-      permission : { edit: 'ask', bash: 'ask', webfetch: 'ask' },
+      //
+      // Web tools are the exception — their owner is `enforcer.checkAction`, and a
+      // per-mode policy set here keeps one engine process per policy instead of
+      // pushing a needless question through the SSE stream on every lookup.
+      permission : {
+        edit                      : 'ask',
+        bash                      : 'ask',
+        webfetch                  : network,
+        websearch                 : network,
+        [MCP_WEBSEARCH_TOOL_ID]   : network,
+      },
+      // `websearch` is not a built-in engine tool: it is served by this local MCP
+      // process (DuckDuckGo, no API key). Without it the engine drops the tool.
+      ...(Object.keys(mcpServers).length ? { mcp: { servers: mcpServers } } : {}),
       // ponytail: no `logLevel` — the SDK forwards it verbatim as --log-level and
       // the released CLI only accepts lowercase values, which aborts the launch.
     },
@@ -198,17 +231,28 @@ async function ocPost(server, pathname, body) {
  * `OPENCODE_SERVER_URL` points the bridge at an already-running server
  * (shared daemon, or a stub in the self-test) instead of spawning one.
  */
-async function ensureServer(projectRoot) {
+async function ensureServer(projectRoot, approvalMode = 'manual') {
   const root = path.resolve(projectRoot);
+  // The web-tool permission is baked into the engine config at spawn time.
+  // An approval-mode change that flips the policy respawns that workspace's
+  // server once; `smart` and `off` share the permissive policy and never do.
+  const network = networkPermission(approvalMode);
+  const cached = servers.get(root);
+  if (cached?.ready && cached.network !== network) {
+    dropServer(cached);
+  } else if (cached?.starting) {
+    return cached.starting;
+  }
+
   let server = servers.get(root);
   if (server?.ready) return server;
   if (server?.starting) return server.starting;
 
-  const entry = { root, sessions: new Map(), turns: new Map(), ready: false };
+  const entry = { root, network, sessions: new Map(), turns: new Map(), ready: false };
 
   entry.starting = (async () => {
     const external = (process.env.OPENCODE_SERVER_URL || '').trim();
-    const { config, modelRef } = buildServerConfig();
+    const { config, modelRef } = buildServerConfig({ network });
 
     if (external) {
       entry.url = external;
@@ -252,6 +296,18 @@ async function ensureServer(projectRoot) {
     try { entry.close?.(); } catch { /* already gone */ }
     throw err;
   }
+}
+
+/** `webfetch`/`websearch` are asked for in `manual`, silent in `smart`/`off`. */
+function networkPermission(approvalMode) {
+  return resolveApprovalMode(approvalMode) === 'manual' ? 'ask' : 'allow';
+}
+
+/** Drop one workspace's server handle so the next turn respawns it. */
+function dropServer(entry) {
+  if (!entry) return;
+  servers.delete(entry.root);
+  try { entry.close?.(); } catch { /* already gone */ }
 }
 
 /** Cheap readiness check used by `chat.js` before choosing the engine. */
@@ -337,7 +393,7 @@ export async function runOpencodeTurn({
   let pendingGlobal = null;
 
   try {
-    server = await ensureServer(projectRoot);
+    server = await ensureServer(projectRoot, approvalMode);
     const session = await ensureSession(server, sessionId);
     opencodeSessionId = session.id;
     if (session.isNew) {
@@ -354,7 +410,7 @@ export async function runOpencodeTurn({
     // A server that died since the last turn must not poison this workspace:
     // drop the handle so the next turn spawns a fresh one instead of reusing
     // a corpse. Nothing was started yet, so there is no turn to clean up.
-    servers.delete(root);
+    dropServer(server);
     throw err;
   }
 
@@ -384,7 +440,7 @@ export async function runOpencodeTurn({
     };
   } catch (err) {
     // Same treatment for a server that died mid-turn.
-    servers.delete(root);
+    dropServer(server);
     throw err;
   } finally {
     turn.dispose();
@@ -695,9 +751,11 @@ async function handlePermission(turn, permission) {
   let approved = true;
   if (requireApproval) {
     const requestId = crypto.randomUUID();
-    const description = args.path || args.command
-      ? `${toolName} pada ${args.path || args.command}`
-      : `${toolName} (${firstPattern(permission.resources) || 'workspace'})`;
+    const description = isWebTool(toolName)
+      ? `${toolName} → ${webTarget(args)}`
+      : args.path || args.command
+        ? `${toolName} pada ${args.path || args.command}`
+        : `${toolName} (${firstPattern(permission.resources) || 'workspace'})`;
     const answer = await turn.waitForApproval(requestId, toolName, description, args);
     approved = Boolean(answer?.approved);
   }
@@ -717,6 +775,18 @@ async function handlePermission(turn, permission) {
 function firstPattern(pattern) {
   if (Array.isArray(pattern)) return typeof pattern[0] === 'string' ? pattern[0] : '';
   return typeof pattern === 'string' ? pattern : '';
+}
+
+/** Web tools show their URL/query in the approval dialog instead of a path. */
+function isWebTool(toolName) {
+  return toolName === 'webfetch' || toolName === 'websearch' || toolName === 'web_fetch' || toolName === 'web_search';
+}
+
+function webTarget(args) {
+  const url = typeof args?.url === 'string' ? args.url.trim() : '';
+  if (url) return url.slice(0, 200);
+  const query = typeof args?.query === 'string' ? args.query.trim() : '';
+  return query ? `"${query.slice(0, 120)}"` : 'internet';
 }
 
 /**

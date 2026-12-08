@@ -109,6 +109,34 @@ function check(label, ok, extra = '') {
   check('unfinished call: still "running", diff already matched', nodes[2].status === 'running' && nodes[2].view.diff?.filePath === 'c.js');
 }
 
+// ── Web tools: MCP id collapses, url/query reach the view ────────────────────
+{
+  const trace = [
+    { type: 'tool_call', tool: 'websearch', args: { query: 'prisma migrate deploy' }, at: 1000 },
+    { type: 'tool_result', tool: 'websearch', result: { query: 'prisma migrate deploy', count: 3, results: [{ title: 'T', url: 'https://a.test' }] } },
+    { type: 'tool_call', tool: 'mcp__websearch__websearch', args: { query: 'express 5 error handling' }, at: 3000 },
+    { type: 'tool_result', tool: 'mcp__websearch__websearch', result: { query: 'express 5 error handling', count: 2 } },
+    { type: 'tool_call', tool: 'webfetch', args: { url: 'https://nodejs.org/api/fetch.html' }, at: 5000 },
+    { type: 'tool_result', tool: 'webfetch', result: { url: 'https://nodejs.org/api/fetch.html', status: 200, output: 'body' } },
+    { type: 'tool_call', tool: 'webfetch', args: { url: 'http://127.0.0.1:3000/' }, at: 7000 },
+    { type: 'tool_result', tool: 'webfetch', error: 'Refusing a private/loopback target (127.0.0.1).' },
+  ];
+
+  const nodes = buildTimeline(trace, [], null);
+  check('web: four nodes', nodes.length === 4, `${nodes.length} nodes`);
+  check('web: search labelled "Search web"', nodes[0].kind === 'websearch' && nodes[0].label === 'Search web', nodes[0].label);
+  check('web: search keeps the query', nodes[0].view.query === 'prisma migrate deploy', nodes[0].view.query);
+  check('web: search keeps the hit count', nodes[0].view.count === 3);
+  check('web: mcp id collapses to websearch', nodes[1].tool === 'websearch' && nodes[1].kind === 'websearch', nodes[1].tool);
+  check('web: mcp id never printed raw', !String(nodes[1].label).includes('mcp__'));
+  check('web: mcp result lands on its node', nodes[1].status === 'done', nodes[1].status);
+  check('web: mcp result keeps the hit count', nodes[1].view.count === 2, String(nodes[1].view.count));
+  check('web: fetch labelled "Fetch"', nodes[2].kind === 'fetch' && nodes[2].label === 'Fetch');
+  check('web: fetch keeps the url', nodes[2].view.url === 'https://nodejs.org/api/fetch.html', nodes[2].view.url);
+  check('web: fetch keeps the status', nodes[2].view.status === 200);
+  check('web: blocked fetch is an error node', nodes[3].status === 'error' && /private\/loopback/.test(nodes[3].view.error || ''));
+}
+
 // ── Leftover diffs are never dropped ─────────────────────────────────────────
 {
   const nodes = buildTimeline([], [{ filePath: 'z.js', diffLines: [{ type: 'add', content: 'z' }] }], null);

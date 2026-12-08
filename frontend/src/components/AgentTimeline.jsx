@@ -295,6 +295,26 @@ function Node({ node, streaming, first, last, onOpenFile, onRestored, uiPrefs = 
     );
   }
 
+  // Fetch / Search web: one line with the URL or query and its outcome.
+  if (node.kind === 'fetch' || node.kind === 'websearch') {
+    const target = node.kind === 'fetch' ? (v.url || '—') : (v.query || '—');
+    return (
+      <Row {...row} color={node.error ? DOT.error : row.color}>
+        <div style={S.head}>
+          <span style={S.label}>{node.label}</span>
+          <span style={S.sub} title={target}>{target}</span>
+          {node.kind === 'websearch' && v.count != null && (
+            <span style={S.badge}>{v.count} hasil</span>
+          )}
+          {node.kind === 'fetch' && v.status != null && !node.error && (
+            <span style={S.badge}>HTTP {v.status}</span>
+          )}
+          {node.error && <span style={{ ...S.sub, color: '#f87171' }}>{oneLine(node.error)}</span>}
+        </div>
+      </Row>
+    );
+  }
+
   // Write / Edit / Delete: label + path + Pulihkan, sub-line summary, diff on demand.
   const summary = node.kind === 'write'
     ? (v.lineCount != null ? `${v.lineCount} lines` : null)

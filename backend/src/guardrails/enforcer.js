@@ -1,11 +1,28 @@
 import path from 'path';
 import fs   from 'fs';
+import { parseHttpUrl, isPrivateHost } from '../utils/webTools.js';
 
 // Tools that can run without approval.
 const SAFE_TOOLS = new Set(['read_file', 'search_files', 'search_in_files', 'list_directory']);
 
 // Tools that require human approval before execution.
 export const APPROVAL_REQUIRED_TOOLS = new Set(['write_file', 'edit_file', 'run_terminal', 'delete_file']);
+
+/**
+ * Tools that leave the machine. They are auto-approved in `off`/`smart` (a
+ * web lookup cannot touch the workspace) and asked for in `manual` — except
+ * when the target is private/loopback, which is always confirmed.
+ *
+ * The Ambagent Engine exposes `websearch` over MCP as `mcp__websearch__websearch`,
+ * so MCP ids that name a web tool are classified as well.
+ */
+export const NETWORK_TOOLS = new Set(['webfetch', 'websearch', 'web_fetch', 'web_search', 'fetch']);
+
+export function isNetworkTool(toolName) {
+  const name = String(toolName || '').toLowerCase();
+  if (NETWORK_TOOLS.has(name)) return true;
+  return name.startsWith('mcp__') && /(websearch|webfetch|web_search|web_fetch)/.test(name);
+}
 
 export const APPROVAL_MODES = ['manual', 'smart', 'off'];
 
@@ -38,6 +55,22 @@ const SUSPICIOUS_PATTERNS = [
  */
 export function checkAction({ toolName, args, approvalMode = 'manual' }) {
   const mode = resolveApprovalMode(approvalMode);
+
+  // Outbound web access is decided per mode (below) but a private/loopback
+  // target is confirmed in EVERY mode, 'off' included.
+  if (isNetworkTool(toolName)) {
+    const target = networkTarget(toolName, args);
+    if (target.error) {
+      return { requireApproval: true, reason: target.error };
+    }
+    if (mode === 'off' || mode === 'smart') {
+      return { requireApproval: false, reason: `Auto-approved (${mode}): public web access.` };
+    }
+    return {
+      requireApproval: true,
+      reason: `${toolName}${target.label ? ` (${target.label})` : ''} reaches the internet — approval required (manual).`,
+    };
+  }
 
   // Off: execute immediately. Workspace guards still run inside the tools.
   if (mode === 'off') {
@@ -86,6 +119,39 @@ export function checkAction({ toolName, args, approvalMode = 'manual' }) {
   }
 
   return { requireApproval: false };
+}
+
+// ── Network tools ────────────────────────────────────────────────────────────
+
+/**
+ * Target of a `webfetch`/`websearch` call: what to show in the dialog, and an
+ * error when the URL points at the user's own machine or LAN.
+ */
+function networkTarget(toolName, args) {
+  const wantsUrl = /fetch/i.test(String(toolName || ''));
+  const rawUrl = ['url', 'URL', 'href', 'filePath']
+    .map((key) => args?.[key])
+    .find((value) => typeof value === 'string' && value.trim());
+  const query = typeof args?.query === 'string' ? args.query.trim() : '';
+  const label = rawUrl
+    ? rawUrl.trim().slice(0, 200)
+    : (query ? `query: ${query.slice(0, 120)}` : '');
+
+  if (!rawUrl) {
+    // A search needs no target; a fetch with no URL is never auto-approved.
+    return wantsUrl
+      ? { label, error: `${toolName} needs an http(s) URL — approval required.` }
+      : { label };
+  }
+  const parsed = parseHttpUrl(rawUrl);
+  if (parsed.error) return { label, error: parsed.error };
+  if (isPrivateHost(parsed.url.hostname)) {
+    return {
+      label,
+      error: `Refusing a private/loopback target (${parsed.url.hostname}) — approval required in every mode.`,
+    };
+  }
+  return { label };
 }
 
 // ── Smart-mode terminal classification ───────────────────────────────────────

@@ -19,21 +19,36 @@ const KIND = {
   write_file: 'write', write: 'write',
   edit_file: 'edit', edit: 'edit', patch: 'edit', multiedit: 'edit',
   delete_file: 'delete', delete: 'delete', rm: 'delete',
+  webfetch: 'fetch', web_fetch: 'fetch',
+  websearch: 'websearch', web_search: 'websearch',
 };
 
 const LABEL = {
   bash: 'Bash', read: 'Read', search: 'Search', list: 'List',
   write: 'Write', edit: 'Edit', delete: 'Delete',
+  fetch: 'Fetch', websearch: 'Search web',
 };
+
+/**
+ * The engine exposes `websearch` over MCP as `mcp__websearch__websearch`; the
+ * timeline should never print that internal id, so MCP tool ids collapse back to
+ * their bare tool name.
+ */
+export function normalizeToolName(toolName) {
+  const name = String(toolName || '');
+  const mcp = name.match(/^mcp__[a-z0-9_-]+__(.+)$/i);
+  return mcp ? mcp[1] : name;
+}
 
 const firstOf = (...vals) => vals.find((v) => v !== undefined && v !== null && v !== '') ?? null;
 
 function nodeFor(tool, args = {}, at = null) {
-  const kind = KIND[tool] || 'tool';
+  const name = normalizeToolName(tool);
+  const kind = KIND[name] || 'tool';
   return {
     kind,
-    tool,
-    label: LABEL[kind] || tool,
+    tool: name,
+    label: LABEL[kind] || name,
     args: args || {},
     at,
     result: null,
@@ -61,7 +76,10 @@ function describe(node) {
     snapshotId: firstOf(result?.snapshotId, result?.diff?.snapshotId, diff?.snapshotId),
     input: firstOf(args.command, args.cmd, args.script),
     output: firstOf(result?.stdout, result?.stderr, result?.output),
-    query: firstOf(args.query, args.pattern, args.search),
+    query: firstOf(args.query, args.pattern, args.search, result?.query),
+    url: firstOf(args.url, args.URL, args.href, result?.url, result?.finalUrl),
+    status: firstOf(result?.status),
+    source: firstOf(result?.source),
     count: firstOf(result?.totalMatches, result?.count, result?.returned),
     lineCount: firstOf(result?.lineCount, result?.diff?.addedLines),
     added: firstOf(result?.added, result?.diff?.addedLines),
@@ -109,9 +127,13 @@ export function buildTimeline(trace, diffs, now = null) {
       continue;
     }
     if (step?.type === 'tool_result') {
-      const node = open && open.tool === step.tool
+      // Node names are normalised (an MCP id such as `mcp__websearch__websearch`
+      // becomes `websearch`), so the result must be matched on the same form or
+      // the row never leaves its pending state.
+      const tool = normalizeToolName(step.tool);
+      const node = open && open.tool === tool
         ? open
-        : nodes.find((n) => n.kind !== 'thought' && n.kind !== 'diff' && n.tool === step.tool && !n.result);
+        : nodes.find((n) => n.kind !== 'thought' && n.kind !== 'diff' && n.tool === tool && !n.result);
       if (!node) continue;   // result with no call (older rows): nothing to show
       attachResult(node, step.result, step.error);
       open = null;
