@@ -9,9 +9,9 @@
  * asks first in every mode, and this is the second line of defence).
  */
 
-import { fetchUrl, parseHttpUrl, isPrivateHost } from '../utils/webTools.js';
+import { fetchUrl, parseHttpUrl, isPrivateHost, MAX_TOOL_CHARS } from '../utils/webTools.js';
 
-const MAX_CHARS = 20_000;
+const MAX_CHARS = MAX_TOOL_CHARS;
 
 export const toolDefinition = {
   type: 'function',

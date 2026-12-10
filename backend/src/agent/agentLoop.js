@@ -6,6 +6,7 @@ import {
   executeTool as dispatchTool,
 } from '../tools/registry.js';
 import { createSnapshot } from '../utils/snapshots.js';
+import { clampToolText } from '../utils/webTools.js';
 import { loadProjectRules } from '../utils/projectRules.js';
 import fs from 'fs';
 import path from 'path';
@@ -159,6 +160,10 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
   const mode = resolveApprovalMode(approvalMode);
   // Batas langkah tool dari Pengaturan aplikasi (5–100); fallback env/legacy.
   const maxIterations = Number.isInteger(maxToolSteps) && maxToolSteps > 0 ? maxToolSteps : MAX_ITERATIONS;
+  // Circuit breaker for web tools: reset on success, tripped after two
+  // consecutive failures so the model stops burning steps and provider tokens
+  // on retries it cannot win (see the check in the tool loop below).
+  let webToolFailures = 0;
   // buildSystemPrompt appends the workspace rules section; log what was picked up
   // so a silent miss (wrong root, file elsewhere) is visible in the console.
   const projectRules = loadProjectRules(projectRoot);
@@ -315,6 +320,22 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
 
         if (!toolCall.id) toolCall.id = `call_${crypto.randomUUID()}`;
 
+        // Circuit breaker: two consecutive web-tool failures in this turn means
+        // retrying cannot change the outcome (dead host, rate limit, blocked
+        // search) — hand the model a stop instruction instead of another call.
+        const isWebTool = toolName === 'webfetch'
+          || toolName === 'websearch'
+          || toolName.startsWith('mcp__websearch__');
+        if (isWebTool && webToolFailures >= 2) {
+          const stopped = { error: 'Web tools failed repeatedly this turn. Stop calling them and answer with what you already have.' };
+          console.log(`[AgentLoop] ${toolName} skipped — web-tool circuit breaker open.`);
+          emit('tool_result', { tool: toolName, result: stopped, error: stopped.error });
+          const stopMsg = { role: 'tool', tool_call_id: toolCall.id, content: JSON.stringify(stopped) };
+          messages.push(stopMsg);
+          persist(stopMsg);
+          continue;
+        }
+
         emit('tool_call', { tool: toolName, args: toolArgs });
 
         const { requireApproval, reason } = checkAction({ toolName, args: toolArgs, approvalMode: mode });
@@ -358,6 +379,20 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
           } catch (err) {
             console.error(`[AgentLoop] Tool "${toolName}" threw:`, err.message);
             toolResult = { error: `Tool execution error: ${err.message}` };
+          }
+        }
+
+        if (isWebTool) {
+          if (toolResult?.error) webToolFailures += 1;
+          else webToolFailures = 0;
+          // Token budget: a full page would blow the provider's per-minute cap
+          // before the model can use it, so trim what the model receives.
+          if (typeof toolResult?.output === 'string') {
+            const trimmed = clampToolText(toolResult.output);
+            if (trimmed !== toolResult.output) {
+              toolResult.output = trimmed;
+              toolResult.truncated = true;
+            }
           }
         }
 

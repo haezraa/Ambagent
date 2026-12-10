@@ -10,9 +10,23 @@
  */
 
 const USER_AGENT = 'Mozilla/5.0 (compatible; Ambagent/1.0)';
-const DEFAULT_TIMEOUT_MS = 20_000;
+// Search has to stay well under a minute-scale request timeout: a slow
+// DuckDuckGo hop must fail fast so the model can answer from what it has.
+const SEARCH_TIMEOUT_MS = 8_000;
+const FETCH_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
-const MAX_RESULTS = 8;
+const MAX_RESULTS = 5;
+// Ceiling for the text a web tool hands back to the model (~900 tokens). Bigger
+// pages blow the provider's tokens-per-minute budget before the model can use
+// them, so both engines trim to this.
+export const MAX_TOOL_CHARS = 3_500;
+
+/** Cut `text` to `max` characters, marking the cut so the model knows it is partial. */
+export function clampToolText(text, max = MAX_TOOL_CHARS) {
+  const value = String(text ?? '');
+  if (value.length <= max) return value;
+  return `${value.slice(0, max)}\n… (dipotong: ${value.length - max} karakter lagi)`;
+}
 
 // ── HTML helpers ─────────────────────────────────────────────────────────────
 
@@ -180,7 +194,7 @@ async function readCapped(response, maxBytes) {
  * @returns {{ ok: true, url, finalUrl, status, contentType, text, truncated }
  *          | { ok: false, url, error }}
  */
-export async function fetchUrl(rawUrl, { timeoutMs = DEFAULT_TIMEOUT_MS, maxBytes = DEFAULT_MAX_BYTES } = {}) {
+export async function fetchUrl(rawUrl, { timeoutMs = FETCH_TIMEOUT_MS, maxBytes = DEFAULT_MAX_BYTES } = {}) {
   const parsed = parseHttpUrl(rawUrl);
   if (parsed.error) return { ok: false, url: String(rawUrl || ''), error: parsed.error };
   if (isPrivateHost(parsed.url.hostname)) {
@@ -236,7 +250,7 @@ export async function fetchUrl(rawUrl, { timeoutMs = DEFAULT_TIMEOUT_MS, maxByte
  *
  * @returns {{ ok: true, query, results, source, truncated } | { ok: false, query, error }}
  */
-export async function searchDuckDuckGo(query, { maxResults = MAX_RESULTS, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export async function searchDuckDuckGo(query, { maxResults = MAX_RESULTS, timeoutMs = SEARCH_TIMEOUT_MS } = {}) {
   const q = String(query || '').trim();
   if (!q) return { ok: false, query: q, error: 'query is required (non-empty string).' };
   const limit = Math.min(Math.max(Number(maxResults) || MAX_RESULTS, 1), MAX_RESULTS);

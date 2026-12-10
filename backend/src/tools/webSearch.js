@@ -6,7 +6,16 @@
  * return the same shape of result.
  */
 
-import { searchDuckDuckGo, formatSearchResults } from '../utils/webTools.js';
+import { searchDuckDuckGo, formatSearchResults, clampToolText } from '../utils/webTools.js';
+
+/** Models call this tool with `query`, `q` or `search_query`; accept all three. */
+function readQuery(args) {
+  for (const key of ['query', 'q', 'search_query']) {
+    const value = args?.[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
 
 export const toolDefinition = {
   type: 'function',
@@ -23,22 +32,36 @@ export const toolDefinition = {
           type       : 'string',
           description: 'The search query. Example: "express 5 async error handling".',
         },
+        q: {
+          type       : 'string',
+          description: 'Alias for query.',
+        },
+        search_query: {
+          type       : 'string',
+          description: 'Alias for query.',
+        },
         maxResults: {
           type       : 'integer',
-          description: 'How many results to return (1-8, default 5).',
+          description: 'How many results to return (1-5, default 5).',
         },
       },
-      required: ['query'],
+      required: [],
     },
   },
 };
 
 /**
- * @param {{ query: string, maxResults?: number }} args
+ * @param {{ query?: string, q?: string, search_query?: string, maxResults?: number }} args
  */
 export async function executeTool(args) {
-  const query = typeof args?.query === 'string' ? args.query.trim() : '';
-  if (!query) return { query, error: 'query is required (non-empty string).', results: [] };
+  const query = readQuery(args);
+  if (!query) {
+    return {
+      query,
+      error  : 'query is required (non-empty string). Call websearch with {"query": "<what to search>"}.',
+      results: [],
+    };
+  }
 
   const search = await searchDuckDuckGo(query, { maxResults: args?.maxResults });
   if (!search.ok) return { query, error: search.error, results: [] };
@@ -48,7 +71,7 @@ export async function executeTool(args) {
     source  : search.source,
     count   : search.results.length,
     results : search.results,
-    output  : formatSearchResults(search),
+    output  : clampToolText(formatSearchResults(search)),
     summary : `${search.results.length} result${search.results.length === 1 ? '' : 's'} for "${query}" (${search.source})`,
   };
 }

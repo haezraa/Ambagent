@@ -19,6 +19,7 @@ import {
   isPrivateHost,
   parseHttpUrl,
   formatSearchResults,
+  clampToolText,
 } from '../src/utils/webTools.js';
 import { executeTool as executeWebFetch, toolDefinition as webFetchDef } from '../src/tools/webFetch.js';
 import { executeTool as executeWebSearch, toolDefinition as webSearchDef } from '../src/tools/webSearch.js';
@@ -130,6 +131,12 @@ section('native websearch');
   const empty = await executeWebSearch({ query: '   ' });
   check('rejects an empty query', Boolean(empty.error));
 
+  const aliased = await executeWebSearch({ q: 'node fetch timeout' });
+  check('accepts the q alias', !aliased.error && Array.isArray(aliased.results), aliased.error || aliased.summary);
+  const aliasedSnake = await executeWebSearch({ search_query: 'node fetch timeout' });
+  check('accepts the search_query alias', !aliasedSnake.error && Array.isArray(aliasedSnake.results), aliasedSnake.error || aliasedSnake.summary);
+  check('clamps the model-facing output to 3500 chars', clampToolText('x'.repeat(4000)).length <= 3500 + 80);
+
   globalThis.fetch = async () => { throw new Error('getaddrinfo ENOTFOUND duckduckgo.com'); };
   const offline = await executeWebSearch({ query: 'anything' });
   check('reports a network failure', /DuckDuckGo search failed/.test(offline.error || ''), offline.error);
@@ -150,7 +157,7 @@ section('websearchMcp JSON-RPC');
 
   const list = await handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   check('tools/list exposes `websearch`', list?.result?.tools?.[0]?.name === 'websearch');
-  check('tool schema requires query', list?.result?.tools?.[0]?.inputSchema?.required?.includes('query'));
+  check('tool schema accepts query aliases (required dropped)', Array.isArray(list?.result?.tools?.[0]?.inputSchema?.required) && list.result.tools[0].inputSchema.required.length === 0);
 
   const ping = await handleMessage({ jsonrpc: '2.0', id: 3, method: 'ping' });
   check('ping answers', ping?.result != null);
@@ -210,11 +217,11 @@ section('engine runtime config');
     check('engine registers the websearch MCP server', Boolean(ask.config.mcp?.servers?.websearch), JSON.stringify(ask.config.mcp?.servers?.websearch?.type));
     const cmd = ask.config.mcp?.servers?.websearch?.command || [];
     check('MCP command launches this script with node', cmd[0] === process.execPath && String(cmd[1]).endsWith('websearchMcp.js'), cmd.join(' '));
-    check('manual: webfetch/websearch ask', ask.config.permission.webfetch === 'ask' && ask.config.permission.websearch === 'ask' && ask.config.permission['mcp__websearch__websearch'] === 'ask');
+    check('manual: webfetch/mcp ask, engine websearch denied', ask.config.permission.webfetch === 'ask' && ask.config.permission.websearch === 'deny' && ask.config.permission['mcp__websearch__websearch'] === 'ask');
     check('file/terminal permissions still ask', ask.config.permission.edit === 'ask' && ask.config.permission.bash === 'ask');
 
     const open = buildServerConfig({ network: 'allow' });
-    check('smart/off: webfetch/websearch allowed', open.config.permission.webfetch === 'allow' && open.config.permission.websearch === 'allow' && open.config.permission['mcp__websearch__websearch'] === 'allow');
+    check('smart/off: webfetch/mcp allowed, engine websearch still denied', open.config.permission.webfetch === 'allow' && open.config.permission.websearch === 'deny' && open.config.permission['mcp__websearch__websearch'] === 'allow');
   } catch (err) {
     console.log(`SKIP  engine runtime config :: ${err.message}`);
   }

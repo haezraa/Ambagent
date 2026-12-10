@@ -116,11 +116,16 @@ export function buildServerConfig({ network = 'ask' } = {}) {
       // Web tools are the exception — their owner is `enforcer.checkAction`, and a
       // per-mode policy set here keeps one engine process per policy instead of
       // pushing a needless question through the SSE stream on every lookup.
+      //
+      // `websearch` stays 'deny' on purpose: the engine's own search tool asks the
+      // user to pick a search provider and throws "Web search cancelled" after a
+      // minute, because there is nobody to answer that prompt in this bridge.
+      // Search reaches the model through the local MCP server below instead.
       permission : {
         edit                      : 'ask',
         bash                      : 'ask',
         webfetch                  : network,
-        websearch                 : network,
+        websearch                 : 'deny',
         [MCP_WEBSEARCH_TOOL_ID]   : network,
       },
       // `websearch` is not a built-in engine tool: it is served by this local MCP

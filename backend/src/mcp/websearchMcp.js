@@ -17,11 +17,20 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
-import { searchDuckDuckGo, formatSearchResults } from '../utils/webTools.js';
+import { searchDuckDuckGo, formatSearchResults, clampToolText } from '../utils/webTools.js';
 
 const SERVER_INFO = { name: 'ambagent-websearch', version: '1.0.0' };
 const DEFAULT_PROTOCOL = '2025-06-18';
-const MAX_RESULTS = 8;
+const MAX_RESULTS = 5;
+
+/** Models call this tool with `query`, `q` or `search_query`; accept all three. */
+function readQuery(args) {
+  for (const key of ['query', 'q', 'search_query']) {
+    const value = args?.[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
 
 const TOOL = {
   name       : 'websearch',
@@ -42,8 +51,16 @@ const TOOL = {
         minimum    : 1,
         maximum    : MAX_RESULTS,
       },
+      q: {
+        type       : 'string',
+        description: 'Alias for query.',
+      },
+      search_query: {
+        type       : 'string',
+        description: 'Alias for query.',
+      },
     },
-    required: ['query'],
+    required: [],
   },
 };
 
@@ -90,12 +107,17 @@ export async function handleMessage(message) {
       const name = params?.name;
       if (name !== TOOL.name) return fail(-32602, `Unknown tool "${name}".`);
       const args = params?.arguments || {};
-      const query = typeof args.query === 'string' ? args.query.trim() : '';
-      if (!query) return reply(textResult('query is required (non-empty string).', true));
+      const query = readQuery(args);
+      if (!query) {
+        return reply(textResult(
+          'query is required (non-empty string). Call websearch with {"query": "<what to search>"}.',
+          true,
+        ));
+      }
 
       const search = await searchDuckDuckGo(query, { maxResults: args.maxResults });
       if (!search.ok) return reply(textResult(search.error, true));
-      return reply(textResult(formatSearchResults(search)));
+      return reply(textResult(clampToolText(formatSearchResults(search))));
     }
 
     // Notifications the client may send; acknowledging silently is enough.
