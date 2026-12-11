@@ -222,6 +222,14 @@ section('engine runtime config');
 
     const open = buildServerConfig({ network: 'allow' });
     check('smart/off: webfetch/mcp allowed, engine websearch still denied', open.config.permission.webfetch === 'allow' && open.config.permission.websearch === 'deny' && open.config.permission['mcp__websearch__websearch'] === 'allow');
+
+    // The engine's built-in `websearch` is permission-denied, so its instructions
+    // must name the MCP tool (`mcp__websearch__websearch`) or the model calls bare
+    // `websearch` and gets "No tool named … is currently available".
+    const server = open.config.mcp?.servers?.websearch;
+    check('registers the MCP server under mcp.servers', Boolean(server) && server.type === 'local', JSON.stringify(server || null).slice(0, 120));
+    check('MCP server is a plain tool, not Code Mode', server?.codemode === false);
+    check('MCP spawn timeout outlives the 8s search', server?.timeout >= 8000, String(server?.timeout));
   } catch (err) {
     console.log(`SKIP  engine runtime config :: ${err.message}`);
   }

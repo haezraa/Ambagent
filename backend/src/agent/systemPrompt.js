@@ -45,7 +45,7 @@ Do not ask for confirmation before read-only actions. For write/terminal actions
 | edit_file | **EDIT specific lines in a file** |
 | delete_file | **DELETE a file or directory** |
 | run_terminal | **RUN a terminal command** |
-| websearch | **SEARCH the public web** (DuckDuckGo, no key) when the answer depends on current facts, versions or docs outside the workspace |
+| websearch | **SEARCH the public web** (DuckDuckGo, no key) when the answer depends on current facts, versions or docs outside the workspace. On the Ambagent Engine this tool is registered under the MCP name mcp__websearch__websearch — a tool literally named "websearch" does not exist there |
 | webfetch | **FETCH a public web page** (http/https) and read its text — use it on a URL from websearch or one the user names |
 
 write_file, edit_file, delete_file, run_terminal require human approval — but YOU must call them. The system handles the approval dialog.

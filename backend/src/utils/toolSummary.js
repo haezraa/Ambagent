@@ -28,7 +28,13 @@ export function compactToolResult(toolName, result) {
   const snapshotId = result.snapshotId ?? result.diff?.snapshotId ?? null;
   const path = result.path ?? result.deleted ?? null;
 
-  switch (toolName) {
+  // The Ambagent Engine reports MCP tools under their full id
+  // (`mcp__websearch__websearch`); fold it back to the shared short name so the
+  // websearch summary below matches, whatever the caller passed in.
+  const mcpMatch = /^(?:mcp__)[a-z0-9_-]+__(.+)$/i.exec(toolName);
+  const name = mcpMatch ? mcpMatch[1] : toolName;
+
+  switch (name) {
     case 'run_terminal':
     case 'shell':
       return {

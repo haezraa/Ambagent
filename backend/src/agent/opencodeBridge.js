@@ -96,11 +96,19 @@ export function buildServerConfig({ network = 'ask' } = {}) {
       type       : 'local',
       command    : [process.execPath, WEBSEARCH_MCP_SCRIPT],
       environment: {},
+      // Default true wraps MCP tools behind the Code Mode interpreter, so no
+      // `mcp__websearch__websearch` tool reaches the model — it must be a plain
+      // callable tool for the model to call it by name.
+      codemode   : false,
+      // One search hops browser -> DuckDuckGo; the 5 s engine default aborts it.
+      timeout    : 20000,
     };
   }
 
   return {
     config: {
+      // Schema shape (2.4.5): `mcp: { timeout, servers: { <name>: LocalConfig } }`.
+      mcp: { servers: mcpServers },
       provider: {
         [providerId]: {
           npm     : '@ai-sdk/openai-compatible',
@@ -128,9 +136,7 @@ export function buildServerConfig({ network = 'ask' } = {}) {
         websearch                 : 'deny',
         [MCP_WEBSEARCH_TOOL_ID]   : network,
       },
-      // `websearch` is not a built-in engine tool: it is served by this local MCP
-      // process (DuckDuckGo, no API key). Without it the engine drops the tool.
-      ...(Object.keys(mcpServers).length ? { mcp: { servers: mcpServers } } : {}),
+      // The MCP server itself is registered in `mcp.servers` above.
       // ponytail: no `logLevel` — the SDK forwards it verbatim as --log-level and
       // the released CLI only accepts lowercase values, which aborts the launch.
     },
@@ -484,7 +490,11 @@ function parseModelRef(model) {
  */
 function buildPrompt({ message, images, rules = null, globalPrompt = null }) {
   // Instruksi global + aturan project hanya menempel di prompt pertama sesi.
-  const sections = [];
+  // The engine tool note rides along: the built-in `websearch` is permission-
+  // denied, so the model must call the MCP tool by its full id.
+  const engineToolNote = 'ENGINE TOOLS: for a web search call the tool `mcp__websearch__websearch` ' +
+    '(a tool named just "websearch" is not available). For a web page call `webfetch` with a URL.';
+  const sections = [engineToolNote];
   if (globalPrompt) sections.push(`GLOBAL USER INSTRUCTIONS — berlaku untuk seluruh sesi ini:\n\n${globalPrompt}`);
   if (rules) sections.push(`PROJECT-SPECIFIC INSTRUCTIONS (AMBAGENT.md) — berlaku untuk seluruh sesi ini:\n\n${rules}`);
   const parts = {
