@@ -8,7 +8,7 @@
  * Run: node scripts/selftest-agent-steps.mjs
  */
 
-import { buildTimeline } from '../src/utils/agentSteps.js';
+import { buildTimeline, normalizeToolName } from '../src/utils/agentSteps.js';
 
 let failures = 0;
 function check(label, ok, extra = '') {
@@ -116,6 +116,9 @@ function check(label, ok, extra = '') {
     { type: 'tool_result', tool: 'websearch', result: { query: 'prisma migrate deploy', count: 3, results: [{ title: 'T', url: 'https://a.test' }] } },
     { type: 'tool_call', tool: 'mcp__websearch__websearch', args: { query: 'express 5 error handling' }, at: 3000 },
     { type: 'tool_result', tool: 'mcp__websearch__websearch', result: { query: 'express 5 error handling', count: 2 } },
+    // What the engine really emits (a live row in MySQL): `<server>_<tool>`.
+    { type: 'tool_call', tool: 'websearch_websearch', args: { query: 'node fetch timeout' }, at: 4000 },
+    { type: 'tool_result', tool: 'websearch_websearch', result: { query: 'node fetch timeout', count: 1 } },
     { type: 'tool_call', tool: 'webfetch', args: { url: 'https://nodejs.org/api/fetch.html' }, at: 5000 },
     { type: 'tool_result', tool: 'webfetch', result: { url: 'https://nodejs.org/api/fetch.html', status: 200, output: 'body' } },
     { type: 'tool_call', tool: 'webfetch', args: { url: 'http://127.0.0.1:3000/' }, at: 7000 },
@@ -123,7 +126,7 @@ function check(label, ok, extra = '') {
   ];
 
   const nodes = buildTimeline(trace, [], null);
-  check('web: four nodes', nodes.length === 4, `${nodes.length} nodes`);
+  check('web: five nodes', nodes.length === 5, `${nodes.length} nodes`);
   check('web: search labelled "Search web"', nodes[0].kind === 'websearch' && nodes[0].label === 'Search web', nodes[0].label);
   check('web: search keeps the query', nodes[0].view.query === 'prisma migrate deploy', nodes[0].view.query);
   check('web: search keeps the hit count', nodes[0].view.count === 3);
@@ -131,10 +134,16 @@ function check(label, ok, extra = '') {
   check('web: mcp id never printed raw', !String(nodes[1].label).includes('mcp__'));
   check('web: mcp result lands on its node', nodes[1].status === 'done', nodes[1].status);
   check('web: mcp result keeps the hit count', nodes[1].view.count === 2, String(nodes[1].view.count));
-  check('web: fetch labelled "Fetch"', nodes[2].kind === 'fetch' && nodes[2].label === 'Fetch');
-  check('web: fetch keeps the url', nodes[2].view.url === 'https://nodejs.org/api/fetch.html', nodes[2].view.url);
-  check('web: fetch keeps the status', nodes[2].view.status === 200);
-  check('web: blocked fetch is an error node', nodes[3].status === 'error' && /private\/loopback/.test(nodes[3].view.error || ''));
+  check('web: engine trace id collapses to websearch', nodes[2].tool === 'websearch' && nodes[2].kind === 'websearch', nodes[2].tool);
+  check('web: engine trace id never printed raw', !String(nodes[2].label).includes('websearch_websearch'), nodes[2].label);
+  check('web: engine trace id keeps the query', nodes[2].view.query === 'node fetch timeout', nodes[2].view.query);
+  check('web: engine trace id result lands on its node', nodes[2].status === 'done', nodes[2].status);
+  check('web: fetch labelled "Fetch"', nodes[3].kind === 'fetch' && nodes[3].label === 'Fetch');
+  check('web: fetch keeps the url', nodes[3].view.url === 'https://nodejs.org/api/fetch.html', nodes[3].view.url);
+  check('web: fetch keeps the status', nodes[3].view.status === 200);
+  check('web: blocked fetch is an error node', nodes[4].status === 'error' && /private\/loopback/.test(nodes[4].view.error || ''));
+  check('web: normalizeToolName folds both ids', normalizeToolName('websearch_websearch') === 'websearch' && normalizeToolName('mcp__websearch__websearch') === 'websearch');
+  check('web: normalizeToolName keeps native names', normalizeToolName('read_file') === 'read_file' && normalizeToolName('webfetch') === 'webfetch');
 }
 
 // ── Leftover diffs are never dropped ─────────────────────────────────────────

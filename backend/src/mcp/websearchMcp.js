@@ -17,7 +17,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
-import { searchDuckDuckGo, formatSearchResults, clampToolText } from '../utils/webTools.js';
+import { searchWeb, formatSearchResults, clampToolText } from '../utils/webTools.js';
 
 const SERVER_INFO = { name: 'ambagent-websearch', version: '1.0.0' };
 const DEFAULT_PROTOCOL = '2025-06-18';
@@ -35,7 +35,7 @@ function readQuery(args) {
 const TOOL = {
   name       : 'websearch',
   description:
-    'Search the public web (DuckDuckGo) and return ranked results with title, URL and snippet. ' +
+    'Search the public web and return ranked results with title, URL and snippet. ' +
     'Use it for current facts, library/version questions, error messages and anything outside the workspace. ' +
     'Then call webfetch on a result URL when you need the full page.',
   inputSchema: {
@@ -115,7 +115,7 @@ export async function handleMessage(message) {
         ));
       }
 
-      const search = await searchDuckDuckGo(query, { maxResults: args.maxResults });
+      const search = await searchWeb(query, { maxResults: args.maxResults });
       if (!search.ok) return reply(textResult(search.error, true));
       return reply(textResult(clampToolText(formatSearchResults(search))));
     }

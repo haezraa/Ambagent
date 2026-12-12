@@ -3,16 +3,29 @@
  * ---------------------
  * Dependency-free web helpers shared by the native engine's `webfetch` /
  * `websearch` tools and by the stdio MCP server in `src/mcp/websearchMcp.js`:
- * HTML → text, DuckDuckGo result parsing, the search request and a capped fetch.
+ * HTML → text, result parsing for Bing / Yahoo / DuckDuckGo, the search request
+ * and a capped fetch.
  *
- * No API key is involved. Search reads DuckDuckGo's no-JavaScript HTML endpoint
- * and falls back to its `lite` endpoint when that one changes shape.
+ * No API key is involved. Search tries Bing, then Yahoo, then DuckDuckGo's
+ * no-JavaScript `html` endpoint and finally its `lite` endpoint — one blocked or
+ * restyled provider must not take search down with it, which is exactly what
+ * happened when DuckDuckGo alone answered `fetch failed` on a real machine.
  */
 
 const USER_AGENT = 'Mozilla/5.0 (compatible; Ambagent/1.0)';
-// Search has to stay well under a minute-scale request timeout: a slow
-// DuckDuckGo hop must fail fast so the model can answer from what it has.
-const SEARCH_TIMEOUT_MS = 8_000;
+// Bing and Yahoo answer 403 / a consent wall to unknown clients, so those two
+// hops present a normal desktop browser instead.
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const BROWSER_HEADERS = {
+  'user-agent'     : BROWSER_UA,
+  accept           : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'accept-language': 'en-US,en;q=0.9',
+};
+// Search has to stay well under a minute-scale request timeout: a slow provider
+// must fail fast so the model can answer from what it has. The budget is shared
+// by every source, so four dead hops cannot add up to a stall.
+const SEARCH_TIMEOUT_MS = 14_000;
+const SEARCH_HOP_TIMEOUT_MS = 7_000;
 const FETCH_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 const MAX_RESULTS = 5;
@@ -124,6 +137,97 @@ export function parseDuckDuckGoHtml(html, { maxResults = MAX_RESULTS } = {}) {
   }
 
   return results;
+}
+
+/** Host of a URL, or '' when it does not parse. */
+function hostOf(url) {
+  try { return new URL(url).hostname; } catch { return ''; }
+}
+
+/**
+ * Unwrap Yahoo's click tracker: `…/RU=https%3a%2f%2freal.example%2f/RK=…`.
+ * Any other URL is returned untouched.
+ */
+function unwrapYahooUrl(url) {
+  const match = /[/?&]RU=([^/]+)/.exec(url);
+  if (!match) return url;
+  try { return decodeURIComponent(match[1]); } catch { return url; }
+}
+
+/**
+ * Bing and Yahoo both put each organic title in an `<h2>`/`<h3>` anchor, which
+ * survives their frequent class-name churn better than a block-level selector.
+ * Sponsored slots point back at the search engine's own click tracker.
+ */
+function parseTitleAnchors(html, { maxResults = MAX_RESULTS, unwrap = (u) => u, adHosts = [] } = {}) {
+  const source = String(html || '');
+  const anchors = [...source.matchAll(/<h[23]\b[^>]*>\s*<a\b([^>]*)>([\s\S]*?)<\/a>/gi)];
+  const results = [];
+
+  for (let i = 0; i < anchors.length && results.length < maxResults; i++) {
+    const [full, attrs, inner] = anchors[i];
+    const href = (attrs.match(/href\s*=\s*"([^"]*)"/i) || [])[1] || '';
+    const url = unwrap(decodeEntities(href));
+    if (!/^https?:\/\//i.test(url)) continue;
+    if (adHosts.some((host) => hostOf(url) === host || hostOf(url).endsWith(`.${host}`))) continue;
+    if (/(?:^|\/)aclick|bing\.com\/aclk/i.test(url)) continue;
+
+    const title = htmlToText(inner).replace(/\s+/g, ' ').trim();
+    if (!title) continue;
+
+    const to = anchors[i + 1]?.index ?? source.length;
+    const window = source.slice(anchors[i].index + full.length, to);
+    const para = window.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)
+      || window.match(/class\s*=\s*"[^"]*\b(?:b_caption|b_lineclamp\d*|compText|aAbs|snippet)\b[^"]*"[^>]*>([\s\S]*?)<\/(?:p|div)>/i);
+    const snippet = para ? htmlToText(para[1]).replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+
+    results.push({ title, url, snippet });
+  }
+
+  return results;
+}
+
+/**
+ * Bing routes every organic link through `https://www.bing.com/ck/a?…&u=a1<b64>`.
+ * The real target is the base64url payload after the `a1` prefix; without
+ * decoding it, every result looks like a bing.com ad and gets dropped.
+ */
+function unwrapBingUrl(url) {
+  let target = '';
+  try { target = new URL(url).searchParams.get('u') || ''; } catch { return url; }
+  if (!target) return url;
+  const b64 = target.startsWith('a1') ? target.slice(2) : target;
+  try {
+    const decoded = Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+    return /^https?:\/\//i.test(decoded) ? decoded : url;
+  } catch {
+    return url;
+  }
+}
+
+/** Parse a Bing organic result page (click-tracker URLs unwrapped). */
+export function parseBingHtml(html, { maxResults = MAX_RESULTS } = {}) {
+  // Organic results sit in `<li class="b_algo">`; sponsored ones in `b_ad`
+  // siblings, whose links unwrap to the advertiser and look identical otherwise.
+  // Verified against a live page: adding `cc`/`setlang`/`count` makes Bing answer
+  // with unrelated results, so the caller requests the bare `?q=` URL.
+  const organic = [...String(html || '').matchAll(/<li class="b_algo[\s\S]*?(?=<li class="b_(?:algo|ad)|<\/ol>|$)/g)]
+    .map((match) => match[0])
+    .join('\n');
+  return parseTitleAnchors(organic, { maxResults, unwrap: unwrapBingUrl });
+}
+
+/** Parse a Yahoo organic result page (click-tracker URLs unwrapped). */
+export function parseYahooHtml(html, { maxResults = MAX_RESULTS } = {}) {
+  const results = parseTitleAnchors(html, { maxResults: maxResults * 2, unwrap: unwrapYahooUrl, adHosts: ['yahoo.com'] });
+  const seen = new Set();
+  return results
+    .filter((result) => {
+      if (seen.has(result.url)) return false;
+      seen.add(result.url);
+      return true;
+    })
+    .slice(0, maxResults);
 }
 
 // ── Network helpers ──────────────────────────────────────────────────────────
@@ -245,70 +349,90 @@ export async function fetchUrl(rawUrl, { timeoutMs = FETCH_TIMEOUT_MS, maxBytes 
   };
 }
 
+/** One-line network failure text, with the socket error code the user asked for. */
+function describeNetError(err, timeoutMs) {
+  if (err?.name === 'TimeoutError') return `timed out after ${timeoutMs}ms`;
+  const cause = err?.cause?.code || err?.cause?.message;
+  const base = err?.message || String(err);
+  if (!cause) return base;
+  return base.includes(String(cause)) ? base : `${base} (${cause})`;
+}
+
 /**
- * Search DuckDuckGo without an API key.
+ * Search the public web without an API key: Bing → Yahoo → DuckDuckGo html →
+ * DuckDuckGo lite. The first source that yields results wins, so one provider
+ * blocking or restyling its page no longer means "search is broken".
  *
  * @returns {{ ok: true, query, results, source, truncated } | { ok: false, query, error }}
  */
-export async function searchDuckDuckGo(query, { maxResults = MAX_RESULTS, timeoutMs = SEARCH_TIMEOUT_MS } = {}) {
+export async function searchWeb(query, { maxResults = MAX_RESULTS, timeoutMs = SEARCH_TIMEOUT_MS } = {}) {
   const q = String(query || '').trim();
   if (!q) return { ok: false, query: q, error: 'query is required (non-empty string).' };
   const limit = Math.min(Math.max(Number(maxResults) || MAX_RESULTS, 1), MAX_RESULTS);
+  const encoded = encodeURIComponent(q);
 
   const attempts = [
     {
+      source: 'bing',
+      url   : `https://www.bing.com/search?q=${encoded}`,
+      init  : { headers: BROWSER_HEADERS },
+      parse : parseBingHtml,
+    },
+    {
+      source: 'yahoo',
+      url   : `https://search.yahoo.com/search?p=${encoded}&n=${limit}`,
+      init  : { headers: BROWSER_HEADERS },
+      parse : parseYahooHtml,
+    },
+    {
       source: 'duckduckgo-html',
-      request: {
+      url   : 'https://html.duckduckgo.com/html/',
+      init  : {
         method : 'POST',
         body   : new URLSearchParams({ q, kl: 'wt-wt' }).toString(),
-        headers: {
-          'user-agent'  : USER_AGENT,
-          'content-type': 'application/x-www-form-urlencoded',
-          accept        : 'text/html',
-        },
+        headers: { 'user-agent': USER_AGENT, 'content-type': 'application/x-www-form-urlencoded', accept: 'text/html' },
       },
+      parse: parseDuckDuckGoHtml,
     },
     {
       source: 'duckduckgo-lite',
-      request: {
-        method : 'GET',
-        headers: { 'user-agent': USER_AGENT, accept: 'text/html' },
-      },
-      url: `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`,
+      url   : `https://lite.duckduckgo.com/lite/?q=${encoded}`,
+      init  : { headers: { 'user-agent': USER_AGENT, accept: 'text/html' } },
+      parse : parseDuckDuckGoHtml,
     },
   ];
 
-  let lastError = '';
+  const deadline = Date.now() + timeoutMs;
+  const failures = [];
   for (const attempt of attempts) {
+    const hopMs = Math.max(1_500, Math.min(SEARCH_HOP_TIMEOUT_MS, deadline - Date.now()));
+    if (hopMs <= 1_500 && failures.length > 0) break;
     let response;
     try {
-      response = await fetch(attempt.url || 'https://html.duckduckgo.com/html/', {
-        ...attempt.request,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      response = await fetch(attempt.url, { ...attempt.init, signal: AbortSignal.timeout(hopMs) });
     } catch (err) {
-      lastError = err?.name === 'TimeoutError' ? `timed out after ${timeoutMs}ms` : (err?.message || String(err));
+      failures.push(`${attempt.source}: ${describeNetError(err, hopMs)}`);
       continue;
     }
     if (!response.ok) {
-      lastError = `HTTP ${response.status} ${response.statusText || ''}`.trim();
+      failures.push(`${attempt.source}: HTTP ${response.status} ${response.statusText || ''}`.trim());
       continue;
     }
     let html;
     try {
       ({ text: html } = await readCapped(response, 512 * 1024));
     } catch (err) {
-      lastError = `failed to read the response: ${err.message}`;
+      failures.push(`${attempt.source}: failed to read the response: ${err.message}`);
       continue;
     }
-    const results = parseDuckDuckGoHtml(html, { maxResults: limit });
+    const results = attempt.parse(html, { maxResults: limit });
     if (results.length > 0) {
       return { ok: true, query: q, results, source: attempt.source, truncated: false };
     }
-    lastError = 'the result page contained no parseable results';
+    failures.push(`${attempt.source}: the result page contained no parseable results`);
   }
 
-  return { ok: false, query: q, error: `DuckDuckGo search failed: ${lastError}.` };
+  return { ok: false, query: q, error: `Web search failed: ${failures.join('; ') || 'no source could be reached'}.` };
 }
 
 /** One search result block as the plain text both engines hand to the model. */

@@ -53,15 +53,22 @@ const GUARD_TOOL = {
   glob     : 'search_files',
   grep     : 'search_in_files',
   list     : 'list_directory',
-  // Local MCP server registered by this bridge (see `buildServerConfig`): the
-  // engine names MCP tools `mcp__<server>__<tool>`.
+  // Local MCP server registered by this bridge (see `buildServerConfig`). The
+  // engine names MCP tools `<server>_<tool>` in traces (`websearch_websearch`,
+  // read from real rows in MySQL), and `mcp__<server>__<tool>` in permission
+  // ids — both must fold back to the shared guardrail name.
+  websearch_websearch: 'websearch',
   'mcp__websearch__websearch': 'websearch',
 };
 
 /** The local MCP server that gives the engine `websearch` without an API key. */
 const WEBSEARCH_MCP_SCRIPT = fileURLToPath(new URL('../mcp/websearchMcp.js', import.meta.url));
 const WEBSEARCH_MCP_SERVER = 'websearch';
-/** How the engine names an MCP tool: `mcp__<server>__<tool>`. */
+/**
+ * Permission ids name an MCP tool `mcp__<server>__<tool>`; the model-facing tool
+ * name the engine actually emits is `<server>_<tool>` (`websearch_websearch`).
+ * Both are handled — the permission dict needs the former, the trace the latter.
+ */
 const MCP_WEBSEARCH_TOOL_ID = `mcp__${WEBSEARCH_MCP_SERVER}__websearch`;
 
 
@@ -97,10 +104,11 @@ export function buildServerConfig({ network = 'ask' } = {}) {
       command    : [process.execPath, WEBSEARCH_MCP_SCRIPT],
       environment: {},
       // Default true wraps MCP tools behind the Code Mode interpreter, so no
-      // `mcp__websearch__websearch` tool reaches the model — it must be a plain
+      // `websearch_websearch` tool reaches the model — it must be a plain
       // callable tool for the model to call it by name.
       codemode   : false,
-      // One search hops browser -> DuckDuckGo; the 5 s engine default aborts it.
+      // One search hops across up to four providers; the 5 s engine default
+      // would abort the first slow one before the fallbacks are tried.
       timeout    : 20000,
     };
   }
@@ -491,8 +499,8 @@ function parseModelRef(model) {
 function buildPrompt({ message, images, rules = null, globalPrompt = null }) {
   // Instruksi global + aturan project hanya menempel di prompt pertama sesi.
   // The engine tool note rides along: the built-in `websearch` is permission-
-  // denied, so the model must call the MCP tool by its full id.
-  const engineToolNote = 'ENGINE TOOLS: for a web search call the tool `mcp__websearch__websearch` ' +
+  // denied, so the model must call the MCP tool by the name the engine exposes.
+  const engineToolNote = 'ENGINE TOOLS: for a web search call the tool `websearch_websearch` ' +
     '(a tool named just "websearch" is not available). For a web page call `webfetch` with a URL.';
   const sections = [engineToolNote];
   if (globalPrompt) sections.push(`GLOBAL USER INSTRUCTIONS — berlaku untuk seluruh sesi ini:\n\n${globalPrompt}`);

@@ -325,6 +325,7 @@ export async function runAgentLoop({ message, images = [], projectRoot, emit, wa
         // search) — hand the model a stop instruction instead of another call.
         const isWebTool = toolName === 'webfetch'
           || toolName === 'websearch'
+          || toolName === 'websearch_websearch'
           || toolName.startsWith('mcp__websearch__');
         if (isWebTool && webToolFailures >= 2) {
           const stopped = { error: 'Web tools failed repeatedly this turn. Stop calling them and answer with what you already have.' };

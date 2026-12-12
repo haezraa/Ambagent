@@ -13,15 +13,18 @@ export const APPROVAL_REQUIRED_TOOLS = new Set(['write_file', 'edit_file', 'run_
  * web lookup cannot touch the workspace) and asked for in `manual` — except
  * when the target is private/loopback, which is always confirmed.
  *
- * The Ambagent Engine exposes `websearch` over MCP as `mcp__websearch__websearch`,
- * so MCP ids that name a web tool are classified as well.
+ * The Ambagent Engine exposes `websearch` over MCP as `websearch_websearch` in
+ * traces (`mcp__websearch__websearch` in permission ids), so MCP ids that name
+ * a web tool are classified as well.
  */
-export const NETWORK_TOOLS = new Set(['webfetch', 'websearch', 'web_fetch', 'web_search', 'fetch']);
+export const NETWORK_TOOLS = new Set(['webfetch', 'websearch', 'websearch_websearch', 'web_fetch', 'web_search', 'fetch']);
 
 export function isNetworkTool(toolName) {
   const name = String(toolName || '').toLowerCase();
   if (NETWORK_TOOLS.has(name)) return true;
-  return name.startsWith('mcp__') && /(websearch|webfetch|web_search|web_fetch)/.test(name);
+  if (name.startsWith('mcp__')) return /(websearch|webfetch|web_search|web_fetch)/.test(name);
+  // `<server>_<tool>` MCP ids from the engine, e.g. `websearch_websearch`.
+  return /_(websearch|webfetch|web_search|web_fetch)$/.test(name);
 }
 
 export const APPROVAL_MODES = ['manual', 'smart', 'off'];

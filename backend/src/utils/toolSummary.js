@@ -15,6 +15,25 @@ const MAX_ERROR = 500;
 const clip = (value, max = MAX_TEXT) =>
   typeof value === 'string' && value.length > max ? `${value.slice(0, max)}\n… (dipotong)` : value;
 
+// MCP servers this app registers. The Engine exposes their tools as
+// `<server>_<tool>` (`websearch_websearch`) in traces, and as
+// `mcp__<server>__<tool>` in permission ids — both fold back to `<tool>`.
+const MCP_SERVERS = new Set(['websearch']);
+
+/**
+ * Fold an engine-specific tool id back to the shared short name.
+ * @param {string} toolName
+ * @returns {string}
+ */
+export function normalizeToolName(toolName) {
+  const raw = String(toolName || '');
+  const namespaced = /^mcp__([A-Za-z0-9_-]+)__(.+)$/.exec(raw);
+  if (namespaced) return namespaced[2];
+  const joined = /^([A-Za-z0-9_-]+)_([A-Za-z0-9_-]+)$/.exec(raw);
+  if (joined && MCP_SERVERS.has(joined[1].toLowerCase())) return joined[2];
+  return raw;
+}
+
 /**
  * @param {string} toolName
  * @param {object|null|undefined} result
@@ -29,10 +48,10 @@ export function compactToolResult(toolName, result) {
   const path = result.path ?? result.deleted ?? null;
 
   // The Ambagent Engine reports MCP tools under their full id
-  // (`mcp__websearch__websearch`); fold it back to the shared short name so the
-  // websearch summary below matches, whatever the caller passed in.
-  const mcpMatch = /^(?:mcp__)[a-z0-9_-]+__(.+)$/i.exec(toolName);
-  const name = mcpMatch ? mcpMatch[1] : toolName;
+  // (`websearch_websearch`, or `mcp__websearch__websearch` in older traces);
+  // fold it back to the shared short name so the websearch summary below
+  // matches, whatever the caller passed in.
+  const name = normalizeToolName(toolName);
 
   switch (name) {
     case 'run_terminal':

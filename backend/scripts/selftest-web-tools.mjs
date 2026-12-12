@@ -15,6 +15,8 @@ import assert from 'node:assert/strict';
 
 import {
   parseDuckDuckGoHtml,
+  parseBingHtml,
+  parseYahooHtml,
   htmlToText,
   isPrivateHost,
   parseHttpUrl,
@@ -24,7 +26,9 @@ import {
 import { executeTool as executeWebFetch, toolDefinition as webFetchDef } from '../src/tools/webFetch.js';
 import { executeTool as executeWebSearch, toolDefinition as webSearchDef } from '../src/tools/webSearch.js';
 import { handleMessage } from '../src/mcp/websearchMcp.js';
-import { compactToolResult } from '../src/utils/toolSummary.js';
+import { compactToolResult, normalizeToolName } from '../src/utils/toolSummary.js';
+import { isNetworkTool } from '../src/guardrails/enforcer.js';
+import { readFileSync } from 'node:fs';
 
 let failures = 0;
 const check = (label, ok, extra = '') => {
@@ -68,6 +72,61 @@ section('htmlToText');
 {
   check('drops tags and scripts', htmlToText('<p>Hello&nbsp;<b>world</b></p><script>evil()</script>') === 'Hello world');
   check('keeps block boundaries as newlines', /a\n\n?b/.test(htmlToText('<div>a</div><div>b</div>')));
+}
+
+// ── Bing / Yahoo result pages (the fallbacks when DDG is unreachable) ────────
+
+const BING_PAGE = `
+<html><body><ol id="b_results">
+<li class="b_algo"><div class="b_tpcn"><a class="tilk" href="https://nodejs.org/api/fetch.html"><div class="tptt">nodejs.org</div></a></div>
+  <h2><a href="https://nodejs.org/api/fetch.html" h="ID=SERP,5104.1">Using the Fetch API &amp; timeouts</a></h2>
+  <div class="b_caption"><p class="b_lineclamp4">The <b>fetch</b> API in Node 24 supports <b>AbortSignal.timeout()</b>.</p></div></li>
+<li class="b_ad b_adLastChild"><h2><a href="https://www.bing.com/ck/a?!&amp;&amp;p=1&amp;u=a1aHR0cHM6Ly9leGFtcGxlLmNvbS9idXk&amp;ntb=1">Buy fetch today</a></h2>
+  <div class="b_caption"><p>Sponsored.</p></div></li>
+<li class="b_algo"><h2><a href="https://developer.mozilla.org/en-US/docs/Web/API/fetch">fetch() — MDN Web Docs</a></h2>
+  <div class="b_caption"><p>Fetching resources across the network.</p></div></li>
+</ol></body></html>`;
+
+const YAHOO_PAGE = `
+<html><body><ol class="searchCenterMiddle"><li class="first"><div class="dd algo algo-sr relsrch richAlgo">
+  <h3 class="title"><a class="d-ib" href="https://r.search.yahoo.com/_ylt=AwrE/RV=2/RE=1734/RU=https%3a%2f%2fnodejs.org%2fapi%2ffetch.html/RK=2/RS=abc-">Using the Fetch API &amp; timeouts</a></h3>
+  <div class="compText aAbs"><p class="lh-16">The <b>fetch</b> API supports <b>AbortSignal.timeout()</b>.</p></div>
+</div></li></ol></body></html>`;
+
+section('parseBingHtml');
+{
+  const results = parseBingHtml(BING_PAGE);
+  check('finds the two organic Bing results', results.length === 2, `${results.length}`);
+  check('keeps the Bing title and decodes entities', results[0]?.title === 'Using the Fetch API & timeouts', results[0]?.title);
+  check('keeps the Bing snippet', /AbortSignal\.timeout\(\)/.test(results[0]?.snippet || ''), results[0]?.snippet);
+  check('drops the sponsored b_ad block', results.length === 2 && !results.some((r) => /example\.com/.test(r.url)), results.map((r) => r.url).join(' '));
+
+  // Bing serves organic links behind `bing.com/ck/a?…&u=a1<base64url>`; the raw
+  // HTML from a live request looks exactly like this.
+  const tracked = parseBingHtml(
+    '<ol id="b_results"><li class="b_algo">' +
+    '<h2><a href="https://www.bing.com/ck/a?!&amp;&amp;p=5916&amp;u=a1aHR0cHM6Ly9ub2RlanMub3JnL2FwaS9mZXRjaC5odG1s&amp;ntb=1">Node.js fetch</a></h2>' +
+    '<div class="b_caption"><p class="b_lineclamp2">AbortSignal.timeout() works.</p></div></li></ol>',
+  );
+  check('unwraps the bing.com/ck/a tracker', tracked.length === 1 && tracked[0].url === 'https://nodejs.org/api/fetch.html', tracked[0]?.url);
+  check('keeps the tracked result title', tracked[0]?.title === 'Node.js fetch', tracked[0]?.title);
+}
+
+section('parseYahooHtml');
+{
+  const results = parseYahooHtml(YAHOO_PAGE);
+  check('finds the Yahoo result', results.length === 1, `${results.length}`);
+  check('unwraps the /RU= click tracker', results[0]?.url === 'https://nodejs.org/api/fetch.html', results[0]?.url);
+  check('keeps the Yahoo snippet', /AbortSignal\.timeout\(\)/.test(results[0]?.snippet || ''), results[0]?.snippet);
+  check('no results → empty array', parseYahooHtml('<html><body>nothing</body></html>').length === 0);
+}
+
+section('normalizeToolName');
+{
+  check('folds the engine trace id', normalizeToolName('websearch_websearch') === 'websearch');
+  check('folds the permission id', normalizeToolName('mcp__websearch__websearch') === 'websearch');
+  check('leaves a native name alone', normalizeToolName('webfetch') === 'webfetch');
+  check('does not touch a non-MCP underscore name', normalizeToolName('read_file') === 'read_file');
 }
 
 // ── URL + private-host guards ────────────────────────────────────────────────
@@ -122,11 +181,31 @@ globalThis.fetch = async (url, init = {}) => {
 
 section('native websearch');
 {
-  globalThis.fetch = async () => new Response(RESULT_PAGE, { status: 200, headers: { 'content-type': 'text/html' } });
+  const bySource = { 'www.bing.com': BING_PAGE, 'search.yahoo.com': YAHOO_PAGE };
+  globalThis.fetch = async (url) => {
+    const host = new URL(String(url)).hostname;
+    return new Response(bySource[host] ?? RESULT_PAGE, { status: 200, headers: { 'content-type': 'text/html' } });
+  };
   const ok = await executeWebSearch({ query: 'node fetch timeout' });
   check('returns results', Array.isArray(ok.results) && ok.results.length === 2, `${ok.results?.length}`);
+  check('prefers Bing when it answers', /bing/.test(ok.source || ''), ok.source);
   check('formats the output', /Search results for "node fetch timeout"/.test(ok.output || ''));
   check('summarises the search', /2 results/.test(ok.summary || ''), ok.summary);
+
+  // DuckDuckGo dying (a real `fetch failed` on the user's machine) must not
+  // take search down: Yahoo answers and the call still succeeds.
+  globalThis.fetch = async (url) => {
+    const host = new URL(String(url)).hostname;
+    if (host === 'www.bing.com') {
+      const err = new TypeError('fetch failed');
+      err.cause = { code: 'ECONNRESET' };
+      throw err;
+    }
+    return new Response(bySource[host] ?? RESULT_PAGE, { status: 200, headers: { 'content-type': 'text/html' } });
+  };
+  const fallback = await executeWebSearch({ query: 'node fetch timeout' });
+  check('falls through to Yahoo when Bing fails', !fallback.error && /yahoo/.test(fallback.source || ''), fallback.error || fallback.source);
+  check('the Yahoo fallback still parses', fallback.results?.length === 1, `${fallback.results?.length}`);
 
   const empty = await executeWebSearch({ query: '   ' });
   check('rejects an empty query', Boolean(empty.error));
@@ -137,9 +216,15 @@ section('native websearch');
   check('accepts the search_query alias', !aliasedSnake.error && Array.isArray(aliasedSnake.results), aliasedSnake.error || aliasedSnake.summary);
   check('clamps the model-facing output to 3500 chars', clampToolText('x'.repeat(4000)).length <= 3500 + 80);
 
-  globalThis.fetch = async () => { throw new Error('getaddrinfo ENOTFOUND duckduckgo.com'); };
+  globalThis.fetch = async () => {
+    const err = new TypeError('fetch failed');
+    err.cause = { code: 'ENOTFOUND' };
+    throw err;
+  };
   const offline = await executeWebSearch({ query: 'anything' });
-  check('reports a network failure', /DuckDuckGo search failed/.test(offline.error || ''), offline.error);
+  check('reports every source failing', /Web search failed/.test(offline.error || ''), offline.error);
+  check('names the socket cause code', /ENOTFOUND/.test(offline.error || ''), offline.error);
+  check('names the sources it tried', /bing/.test(offline.error || '') && /yahoo/.test(offline.error || '') && /duckduckgo/.test(offline.error || ''), offline.error);
 }
 globalThis.fetch = realFetch;
 
@@ -223,16 +308,30 @@ section('engine runtime config');
     const open = buildServerConfig({ network: 'allow' });
     check('smart/off: webfetch/mcp allowed, engine websearch still denied', open.config.permission.webfetch === 'allow' && open.config.permission.websearch === 'deny' && open.config.permission['mcp__websearch__websearch'] === 'allow');
 
-    // The engine's built-in `websearch` is permission-denied, so its instructions
-    // must name the MCP tool (`mcp__websearch__websearch`) or the model calls bare
+    // The engine's built-in `websearch` is permission-denied, so its prompt must
+    // name the MCP tool by the id the engine actually exposes
+    // (`websearch_websearch` — read from real trace rows) or the model calls bare
     // `websearch` and gets "No tool named … is currently available".
     const server = open.config.mcp?.servers?.websearch;
     check('registers the MCP server under mcp.servers', Boolean(server) && server.type === 'local', JSON.stringify(server || null).slice(0, 120));
     check('MCP server is a plain tool, not Code Mode', server?.codemode === false);
     check('MCP spawn timeout outlives the 8s search', server?.timeout >= 8000, String(server?.timeout));
+
+    const bridgeSource = readFileSync(new URL('../src/agent/opencodeBridge.js', import.meta.url), 'utf8');
+    check('engine prompt names the real tool id', /call the tool `websearch_websearch`/.test(bridgeSource));
+    check('engine prompt no longer tells the model to call mcp__…', !/call the tool `mcp__/.test(bridgeSource));
+    check('bridge folds the engine trace id into the guardrail name', /websearch_websearch: 'websearch'/.test(bridgeSource));
   } catch (err) {
     console.log(`SKIP  engine runtime config :: ${err.message}`);
   }
+}
+
+section('websearch is a network tool for the guardrail');
+{
+  check('classifies the engine trace id', isNetworkTool('websearch_websearch') === true);
+  check('classifies the permission id', isNetworkTool('mcp__websearch__websearch') === true);
+  check('classifies the native name', isNetworkTool('websearch') === true && isNetworkTool('webfetch') === true);
+  check('leaves file tools alone', isNetworkTool('read_file') === false && isNetworkTool('bash') === false);
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILED`}`);

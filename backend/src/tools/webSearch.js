@@ -6,7 +6,7 @@
  * return the same shape of result.
  */
 
-import { searchDuckDuckGo, formatSearchResults, clampToolText } from '../utils/webTools.js';
+import { searchWeb, formatSearchResults, clampToolText } from '../utils/webTools.js';
 
 /** Models call this tool with `query`, `q` or `search_query`; accept all three. */
 function readQuery(args) {
@@ -22,7 +22,7 @@ export const toolDefinition = {
   function: {
     name       : 'websearch',
     description:
-      'Search the public web (DuckDuckGo) and return ranked results with title, URL and snippet. ' +
+      'Search the public web and return ranked results with title, URL and snippet. ' +
       'Use it for current facts, versions, error messages and anything outside the workspace. ' +
       'Fetch a result with webfetch when you need the full page.',
     parameters: {
@@ -63,7 +63,7 @@ export async function executeTool(args) {
     };
   }
 
-  const search = await searchDuckDuckGo(query, { maxResults: args?.maxResults });
+  const search = await searchWeb(query, { maxResults: args?.maxResults });
   if (!search.ok) return { query, error: search.error, results: [] };
 
   return {

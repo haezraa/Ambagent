@@ -29,15 +29,23 @@ const LABEL = {
   fetch: 'Fetch', websearch: 'Search web',
 };
 
+// MCP servers this app registers. The engine names their tools
+// `<server>_<tool>` (`websearch_websearch`) in traces and
+// `mcp__<server>__<tool>` in permission ids; both fold back to `<tool>`.
+const MCP_SERVERS = new Set(['websearch']);
+
 /**
- * The engine exposes `websearch` over MCP as `mcp__websearch__websearch`; the
- * timeline should never print that internal id, so MCP tool ids collapse back to
- * their bare tool name.
+ * The engine exposes `websearch` over MCP; the timeline should never print that
+ * internal id, so `mcp__websearch__websearch` and `websearch_websearch` both
+ * collapse back to the bare tool name.
  */
 export function normalizeToolName(toolName) {
   const name = String(toolName || '');
   const mcp = name.match(/^mcp__[a-z0-9_-]+__(.+)$/i);
-  return mcp ? mcp[1] : name;
+  if (mcp) return mcp[1];
+  const joined = name.match(/^([a-z0-9_-]+)_([a-z0-9_-]+)$/i);
+  if (joined && MCP_SERVERS.has(joined[1].toLowerCase())) return joined[2];
+  return name;
 }
 
 const firstOf = (...vals) => vals.find((v) => v !== undefined && v !== null && v !== '') ?? null;
